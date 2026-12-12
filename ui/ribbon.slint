@@ -1,0 +1,254 @@
+import { Theme, State, Api, BigButton, SmallButton, RibbonGroup, ComboLike, Icon } from "common.slint";
+
+component TabHeader inherits Rectangle {
+    in property <string> label;
+    in property <int> index;
+    width: t.preferred-width + 24px;
+    height: 30px;
+    property <bool> sel: State.ribbon-tab == index;
+    background: ta.has-hover && !sel ? Theme.hover : transparent;
+    t := Text { text: root.label; font-size: 12.5px; color: sel ? Theme.brand-dark : Theme.text; font-weight: sel ? 600 : 400; horizontal-alignment: center; vertical-alignment: center; }
+    if sel: Rectangle { x: 8px; width: parent.width - 16px; y: parent.height - 3px; height: 3px; background: Theme.brand; border-radius: 1.5px; }
+    ta := TouchArea {
+        clicked => {
+            if root.index == 0 { Api.command("backstage"); } else { State.ribbon-tab = root.index; }
+        }
+        double-clicked => { Api.command("toggle-ribbon"); }
+    }
+}
+
+component HomeTab inherits HorizontalLayout {
+    spacing: 0; alignment: start;
+    RibbonGroup {
+        title: "Clipboard";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { icon: "paste"; label: "Paste"; dropdown: true; split: true; clicked => { Api.command("paste"); } drop(x, y) => { Api.open-menu("paste", x, y); } }
+            VerticalLayout {
+                spacing: 0; alignment: start;
+                SmallButton { icon: "cut"; label: "Cut"; clicked => { Api.command("cut"); } }
+                SmallButton { icon: "copy"; label: "Copy"; clicked => { Api.command("copy"); } }
+                SmallButton { icon: "painter"; label: "Format Painter"; active: State.painter-on; clicked => { Api.command("format-painter"); } }
+            }
+        }
+    }
+    RibbonGroup {
+        title: "Font"; launcher: true; launch => { Api.command("format-cells:font"); }
+        VerticalLayout {
+            spacing: 3px; alignment: start; padding-top: 4px;
+            HorizontalLayout {
+                spacing: 3px;
+                ComboLike { width: 130px; value: State.font-name; clicked(x, y) => { Api.open-menu("font-name", x, y); } }
+                ComboLike { width: 46px; value: State.font-size; clicked(x, y) => { Api.open-menu("font-size", x, y); } }
+                SmallButton { glyph: "A⁺"; clicked => { Api.command("font-grow"); } }
+                SmallButton { glyph: "A⁻"; clicked => { Api.command("font-shrink"); } }
+            }
+            HorizontalLayout {
+                spacing: 1px; alignment: start;
+                SmallButton { glyph: "B"; glyph-bold: true; active: State.is-bold; clicked => { Api.command("bold"); } }
+                SmallButton { glyph: "I"; glyph-italic: true; active: State.is-italic; clicked => { Api.command("italic"); } }
+                SmallButton { glyph: "U"; glyph-underline: true; active: State.is-underline; dropdown: true; clicked => { Api.command("underline"); } drop-clicked(x, y) => { Api.open-menu("underline", x, y); } }
+                SmallButton { glyph: "ab"; glyph-strike: true; active: State.is-strike; clicked => { Api.command("strike"); } }
+                Rectangle { width: 6px; }
+                SmallButton { icon: "borders"; dropdown: true; clicked => { Api.command("border-last"); } drop-clicked(x, y) => { Api.open-menu("borders", x, y); } }
+                SmallButton { icon: "fill"; swatch: State.last-fill; dropdown: true; clicked => { Api.command("fill-last"); } drop-clicked(x, y) => { Api.open-palette("fill", x, y); } }
+                SmallButton { glyph: "A"; glyph-bold: true; swatch: State.last-font-color; dropdown: true; clicked => { Api.command("font-color-last"); } drop-clicked(x, y) => { Api.open-palette("font", x, y); } }
+            }
+        }
+    }
+    RibbonGroup {
+        title: "Alignment"; launcher: true; launch => { Api.command("format-cells:alignment"); }
+        VerticalLayout {
+            spacing: 3px; alignment: start; padding-top: 4px;
+            HorizontalLayout {
+                spacing: 1px; alignment: start;
+                SmallButton { icon: "align-top"; active: State.v-align == 0; clicked => { Api.command("valign-top"); } }
+                SmallButton { icon: "align-middle"; active: State.v-align == 1; clicked => { Api.command("valign-middle"); } }
+                SmallButton { icon: "align-bottom"; active: State.v-align == 2; clicked => { Api.command("valign-bottom"); } }
+                Rectangle { width: 4px; }
+                SmallButton { icon: "wrap"; label: "Wrap Text"; active: State.is-wrap; clicked => { Api.command("wrap"); } }
+            }
+            HorizontalLayout {
+                spacing: 1px; alignment: start;
+                SmallButton { icon: "align-left"; active: State.h-align == 1; clicked => { Api.command("align-left"); } }
+                SmallButton { icon: "align-center"; active: State.h-align == 2; clicked => { Api.command("align-center"); } }
+                SmallButton { icon: "align-right"; active: State.h-align == 3; clicked => { Api.command("align-right"); } }
+                SmallButton { icon: "indent-dec"; clicked => { Api.command("indent-dec"); } }
+                SmallButton { icon: "indent-inc"; clicked => { Api.command("indent-inc"); } }
+                SmallButton { icon: "merge"; label: "Merge & Centre"; active: State.is-merged; dropdown: true; clicked => { Api.command("merge-center"); } drop-clicked(x, y) => { Api.open-menu("merge", x, y); } }
+            }
+        }
+    }
+    RibbonGroup {
+        title: "Number"; launcher: true; launch => { Api.command("format-cells:number"); }
+        VerticalLayout {
+            spacing: 3px; alignment: start; padding-top: 4px;
+            ComboLike { width: 150px; value: State.numfmt-name; clicked(x, y) => { Api.open-menu("numfmt", x, y); } }
+            HorizontalLayout {
+                spacing: 1px; alignment: start;
+                SmallButton { glyph: "£"; glyph-size: 13px; dropdown: true; clicked => { Api.command("fmt-accounting"); } drop-clicked(x, y) => { Api.open-menu("currency", x, y); } }
+                SmallButton { glyph: "%"; glyph-size: 13px; clicked => { Api.command("fmt-percent"); } }
+                SmallButton { glyph: ",000"; glyph-size: 10px; glyph-bold: true; clicked => { Api.command("fmt-comma"); } }
+                SmallButton { glyph: ".0\n←.00"; glyph-size: 8.5px; clicked => { Api.command("dec-inc"); } }
+                SmallButton { glyph: ".00\n→.0"; glyph-size: 8.5px; clicked => { Api.command("dec-dec"); } }
+            }
+        }
+    }
+    RibbonGroup {
+        title: "Styles";
+        BigButton { icon: "cond"; label: "Conditional\nFormatting"; dropdown: true; drop(x, y) => { Api.open-menu("cond", x, y); } }
+    }
+    RibbonGroup {
+        title: "Cells";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { icon: "insert"; label: "Insert"; dropdown: true; split: true; clicked => { Api.command("insert-cells-dialog"); } drop(x, y) => { Api.open-menu("insert", x, y); } }
+            BigButton { icon: "delete"; label: "Delete"; dropdown: true; split: true; clicked => { Api.command("delete-cells-dialog"); } drop(x, y) => { Api.open-menu("delete", x, y); } }
+            BigButton { icon: "format"; label: "Format"; dropdown: true; drop(x, y) => { Api.open-menu("format", x, y); } }
+        }
+    }
+    RibbonGroup {
+        title: "Editing";
+        HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                spacing: 0; alignment: start;
+                SmallButton { glyph: "Σ"; label: "AutoSum"; dropdown: true; clicked => { Api.command("autosum"); } drop-clicked(x, y) => { Api.open-menu("autosum", x, y); } }
+                SmallButton { icon: "fill-down"; label: "Fill"; dropdown: true; clicked(x, y) => { Api.open-menu("fill", x, y); } drop-clicked(x, y) => { Api.open-menu("fill", x, y); } }
+                SmallButton { icon: "clear"; label: "Clear"; dropdown: true; clicked(x, y) => { Api.open-menu("clear", x, y); } drop-clicked(x, y) => { Api.open-menu("clear", x, y); } }
+            }
+            BigButton { icon: "sort"; label: "Sort &\nFilter"; dropdown: true; drop(x, y) => { Api.open-menu("sortfilter", x, y); } }
+            BigButton { icon: "find"; label: "Find &\nSelect"; dropdown: true; drop(x, y) => { Api.open-menu("find", x, y); } }
+        }
+    }
+}
+
+component FormulasTab inherits HorizontalLayout {
+    spacing: 0; alignment: start;
+    RibbonGroup {
+        title: "Function Library";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { icon: "func"; label: "Insert\nFunction"; clicked => { Api.command("insert-function"); } }
+            BigButton { glyph: "Σ"; label: "AutoSum"; dropdown: true; split: true; clicked => { Api.command("autosum"); } drop(x, y) => { Api.open-menu("autosum", x, y); } }
+            BigButton { glyph: "£"; label: "Financial"; dropdown: true; drop(x, y) => { Api.open-menu("fn:financial", x, y); } }
+            BigButton { glyph: "?"; label: "Logical"; dropdown: true; drop(x, y) => { Api.open-menu("fn:logical", x, y); } }
+            BigButton { glyph: "A"; label: "Text"; dropdown: true; drop(x, y) => { Api.open-menu("fn:text", x, y); } }
+            BigButton { glyph: "◷"; label: "Date &\nTime"; dropdown: true; drop(x, y) => { Api.open-menu("fn:date", x, y); } }
+            BigButton { glyph: "⌕"; label: "Lookup &\nReference"; dropdown: true; drop(x, y) => { Api.open-menu("fn:lookup", x, y); } }
+            BigButton { glyph: "θ"; label: "Math &\nTrig"; dropdown: true; drop(x, y) => { Api.open-menu("fn:math", x, y); } }
+            BigButton { glyph: "…"; label: "More\nFunctions"; dropdown: true; drop(x, y) => { Api.open-menu("fn:more", x, y); } }
+        }
+    }
+    RibbonGroup {
+        title: "Formula Auditing";
+        BigButton { glyph: "fx"; label: "Show\nFormulas"; active: State.show-formulas; clicked => { Api.command("show-formulas"); } }
+    }
+    RibbonGroup {
+        title: "Calculation";
+        BigButton { icon: "calc"; label: "Calculate\nNow"; clicked => { Api.command("calculate"); } }
+    }
+}
+
+component DataTab inherits HorizontalLayout {
+    spacing: 0; alignment: start;
+    RibbonGroup {
+        title: "Sort & Filter";
+        HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                spacing: 0; alignment: start;
+                SmallButton { glyph: "A↓Z"; clicked => { Api.command("sort-az"); } }
+                SmallButton { glyph: "Z↓A"; clicked => { Api.command("sort-za"); } }
+            }
+            BigButton { icon: "sort"; label: "Sort"; clicked => { Api.command("sort-dialog"); } }
+            BigButton { icon: "filter"; label: "Filter"; active: State.filter-on; clicked => { Api.command("filter"); } }
+            VerticalLayout {
+                spacing: 0; alignment: start;
+                SmallButton { icon: "filter-clear"; label: "Clear"; enabled: State.filter-on; clicked => { Api.command("filter-clear"); } }
+                SmallButton { icon: "reapply"; label: "Reapply"; enabled: State.filter-on; clicked => { Api.command("filter-reapply"); } }
+            }
+        }
+    }
+    RibbonGroup {
+        title: "Data Tools";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { icon: "text-cols"; label: "Text to\nColumns"; clicked => { Api.command("text-to-columns"); } }
+            BigButton { icon: "dedupe"; label: "Remove\nDuplicates"; clicked => { Api.command("remove-duplicates"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Outline";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { icon: "group"; label: "Group"; dropdown: true; split: true; clicked => { Api.command("group"); } drop(x, y) => { Api.open-menu("group", x, y); } }
+            BigButton { icon: "ungroup"; label: "Ungroup"; dropdown: true; split: true; clicked => { Api.command("ungroup"); } drop(x, y) => { Api.open-menu("ungroup", x, y); } }
+            VerticalLayout {
+                spacing: 0; alignment: start;
+                SmallButton { icon: "show-detail"; label: "Show Detail"; clicked => { Api.command("show-detail"); } }
+                SmallButton { icon: "hide-detail"; label: "Hide Detail"; clicked => { Api.command("hide-detail"); } }
+            }
+        }
+    }
+}
+
+component ViewTab inherits HorizontalLayout {
+    spacing: 0; alignment: start;
+    RibbonGroup {
+        title: "Show";
+        VerticalLayout {
+            spacing: 0; alignment: start;
+            SmallButton { icon: State.show-gridlines ? "check" : ""; glyph: State.show-gridlines ? "" : "☐"; label: "Gridlines"; clicked => { Api.command("toggle-gridlines"); } }
+            SmallButton { icon: State.show-formula-bar ? "check" : ""; glyph: State.show-formula-bar ? "" : "☐"; label: "Formula Bar"; clicked => { Api.command("toggle-formula-bar"); } }
+            SmallButton { icon: State.show-headings ? "check" : ""; glyph: State.show-headings ? "" : "☐"; label: "Headings"; clicked => { Api.command("toggle-headings"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Zoom";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { icon: "zoom-in"; label: "Zoom In"; clicked => { Api.command("zoom-in"); } }
+            BigButton { icon: "zoom-out"; label: "Zoom Out"; clicked => { Api.command("zoom-out"); } }
+            BigButton { glyph: "1:1"; label: "100%"; clicked => { Api.command("zoom-100"); } }
+            BigButton { icon: "find"; label: "Zoom to\nSelection"; clicked => { Api.command("zoom-selection"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Window";
+        BigButton { icon: "freeze"; label: "Freeze\nPanes"; dropdown: true; drop(x, y) => { Api.open-menu("freeze", x, y); } }
+    }
+}
+
+export component Ribbon inherits Rectangle {
+    background: Theme.ribbon-bg;
+    VerticalLayout {
+        spacing: 0;
+        Rectangle {
+            height: 30px;
+            background: Theme.tabs-bg;
+            HorizontalLayout {
+                padding-left: 6px; spacing: 0; alignment: start;
+                TabHeader { label: "File"; index: 0; }
+                TabHeader { label: "Home"; index: 1; }
+                TabHeader { label: "Formulas"; index: 2; }
+                TabHeader { label: "Data"; index: 3; }
+                TabHeader { label: "View"; index: 4; }
+            }
+        }
+        if !State.ribbon-collapsed: Rectangle {
+            height: 92px;
+            background: white;
+            border-width: 1px; border-color: Theme.border;
+            border-radius: 6px;
+            HorizontalLayout {
+                padding-left: 4px; padding-right: 4px;
+                if State.ribbon-tab == 1: HomeTab { }
+                if State.ribbon-tab == 2: FormulasTab { }
+                if State.ribbon-tab == 3: DataTab { }
+                if State.ribbon-tab == 4: ViewTab { }
+            }
+        }
+        Rectangle { height: 4px; }
+    }
+}

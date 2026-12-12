@@ -1,0 +1,562 @@
+//! XLSX: read with umya-spreadsheet (keeps styles), write with rust_xlsxwriter.
+
+use super::argb_to_rgb;
+use crate::address::{Range, parse_range};
+use crate::value::{Value, XlError};
+use crate::workbook::*;
+use std::collections::HashMap;
+use std::path::Path;
+use umya_spreadsheet as umya;
+
+fn apply_tint(rgb: u32, tint: f64) -> u32 {
+    if tint == 0.0 {
+        return rgb;
+    }
+    let f = |c: u32| -> u32 {
+        let c = c as f64;
+        let v = if tint < 0.0 { c * (1.0 + tint) } else { c + (255.0 - c) * tint };
+        v.round().clamp(0.0, 255.0) as u32
+    };
+    (f((rgb >> 16) & 255) << 16) | (f((rgb >> 8) & 255) << 8) | f(rgb & 255)
+}
+
+fn conv_color(c: &umya::Color, theme: &umya::structs::drawing::Theme) -> Option<u32> {
+    let s = c.get_argb_with_theme(theme);
+    if s.is_empty() {
+        return None;
+    }
+    argb_to_rgb(&s).map(|v| apply_tint(v, *c.get_tint()))
+}
+
+fn conv_border(b: &umya::Border, theme: &umya::structs::drawing::Theme) -> Border {
+    use umya::BorderStyleValues as B;
+    let style = match b.get_style() {
+        B::None => BorderStyle::None,
+        B::Thin => BorderStyle::Thin,
+        B::Medium | B::MediumDashDot | B::MediumDashDotDot | B::MediumDashed => BorderStyle::Medium,
+        B::Thick => BorderStyle::Thick,
+        B::Dashed | B::DashDot | B::DashDotDot | B::SlantDashDot => BorderStyle::Dashed,
+        B::Dotted => BorderStyle::Dotted,
+        B::Double => BorderStyle::Double,
+        B::Hair => BorderStyle::Hair,
+    };
+    Border { style, color: conv_color(b.get_color(), theme).unwrap_or(0) }
+}
+
+fn conv_style(s: &umya::Style, theme: &umya::structs::drawing::Theme) -> Style {
+    let mut st = Style::default();
+    if let Some(nf) = s.get_number_format() {
+        let code = nf.get_format_code();
+        if !code.is_empty() {
+            st.num_fmt = code.to_string();
+        }
+    }
+    if let Some(f) = s.get_font() {
+        if !f.get_name().is_empty() {
+            st.font_name = f.get_name().to_string();
+        }
+        st.font_size = (*f.get_size() * 10.0).round() as u16;
+        if st.font_size == 0 {
+            st.font_size = 110;
+        }
+        st.bold = *f.get_bold();
+        st.italic = *f.get_italic();
+        st.strike = *f.get_strikethrough();
+        st.underline = match format!("{:?}", f.get_font_underline().get_val()).as_str() {
+            "Single" => Underline::Single,
+            "Double" => Underline::Double,
+            "SingleAccounting" => Underline::SingleAccounting,
+            "DoubleAccounting" => Underline::DoubleAccounting,
+            _ => Underline::None,
+        };
+        st.font_color = conv_color(f.get_color(), theme).filter(|c| *c != 0);
+    }
+    if let Some(fill) = s.get_fill() {
+        if let Some(pf) = fill.get_pattern_fill() {
+            if *pf.get_pattern_type() != umya::PatternValues::None {
+                if let Some(c) = pf.get_foreground_color() {
+                    st.fill = conv_color(c, theme);
+                }
+            }
+        }
+    }
+    if let Some(a) = s.get_alignment() {
+        use umya::HorizontalAlignmentValues as H;
+        use umya::VerticalAlignmentValues as V;
+        st.h_align = match a.get_horizontal() {
+            H::Left => HAlign::Left,
+            H::Center => HAlign::Center,
+            H::Right => HAlign::Right,
+            H::Fill => HAlign::Fill,
+            H::Justify | H::Distributed => HAlign::Justify,
+            H::CenterContinuous => HAlign::CenterAcross,
+            H::General => HAlign::General,
+        };
+        st.v_align = match a.get_vertical() {
+            V::Top => VAlign::Top,
+            V::Center | V::Justify | V::Distributed => VAlign::Center,
+            V::Bottom => VAlign::Bottom,
+        };
+        st.wrap = *a.get_wrap_text();
+        st.rotation = *a.get_text_rotation() as i16;
+    }
+    if let Some(b) = s.get_borders() {
+        st.left = conv_border(b.get_left_border(), theme);
+        st.right = conv_border(b.get_right_border(), theme);
+        st.top = conv_border(b.get_top_border(), theme);
+        st.bottom = conv_border(b.get_bottom_border(), theme);
+    }
+    if let Some(p) = s.get_protection() {
+        st.locked = *p.get_locked();
+    }
+    st
+}
+
+/// Names of hidden sheets, read straight from xl/workbook.xml.
+fn hidden_sheet_names(path: &Path) -> Vec<String> {
+    let Ok(f) = std::fs::File::open(path) else { return vec![] };
+    let Ok(mut z) = zip::ZipArchive::new(f) else { return vec![] };
+    let Ok(mut entry) = z.by_name("xl/workbook.xml") else { return vec![] };
+    let mut xml = String::new();
+    if std::io::Read::read_to_string(&mut entry, &mut xml).is_err() {
+        return vec![];
+    }
+    let tag = regex::Regex::new(r"<(?:\w+:)?sheet\s[^>]*>").unwrap();
+    let attr = |t: &str, a: &str| -> Option<String> {
+        let re = regex::Regex::new(&format!(r#"\s{}="([^"]*)""#, a)).unwrap();
+        re.captures(t).map(|c| c[1].replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'"))
+    };
+    tag.find_iter(&xml)
+        .filter_map(|m| {
+            let t = m.as_str();
+            match attr(t, "state").as_deref() {
+                Some("hidden") | Some("veryHidden") => attr(t, "name"),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+pub fn read(path: &Path) -> Result<Workbook, String> {
+    let hidden = hidden_sheet_names(path);
+    let book = umya::reader::xlsx::read(path).map_err(|e| format!("Could not read XLSX: {:?}", e))?;
+    let theme = book.get_theme();
+    let mut wb = Workbook::empty();
+    for ws in book.get_sheet_collection() {
+        let mut sh = Sheet::new(ws.get_name());
+        sh.hidden = hidden.iter().any(|h| h == ws.get_name()) || matches!(ws.get_sheet_state(), "hidden" | "veryHidden");
+        let mut style_cache: HashMap<String, u32> = HashMap::new();
+        for cell in ws.get_cell_collection() {
+            let co = cell.get_coordinate();
+            let (r, c) = (*co.get_row_num() - 1, *co.get_col_num() - 1);
+            let value = match cell.get_raw_value() {
+                umya::CellRawValue::Numeric(n) => Value::Number(*n),
+                umya::CellRawValue::Bool(b) => Value::Bool(*b),
+                umya::CellRawValue::String(s) | umya::CellRawValue::Lazy(s) => Value::Text(s.to_string()),
+                umya::CellRawValue::RichText(rt) => Value::Text(rt.get_text().to_string()),
+                umya::CellRawValue::Error(e) => Value::Error(XlError::parse(&e.to_string()).unwrap_or(XlError::Value)),
+                umya::CellRawValue::Empty => Value::Empty,
+            };
+            let formula = if cell.is_formula() {
+                let f = cell.get_formula();
+                let f = f.strip_prefix('=').unwrap_or(f);
+                if f.is_empty() { None } else { Some(f.to_string()) }
+            } else {
+                None
+            };
+            let st = conv_style(cell.get_style(), theme);
+            let key = format!("{:?}", st);
+            let sid = *style_cache.entry(key).or_insert_with(|| wb.intern_style(st));
+            let ast = formula.as_ref().and_then(|f| crate::formula::parse(f).ok().map(std::rc::Rc::new));
+            if value.is_empty() && formula.is_none() && sid == 0 {
+                continue;
+            }
+            sh.cells.insert((r, c), Cell { value, formula, ast, style: sid });
+        }
+        for col in ws.get_column_dimensions() {
+            let c = *col.get_col_num() - 1;
+            let w = *col.get_width();
+            if w > 0.0 {
+                sh.col_widths.insert(c, (w * 7.0).round() as f32);
+            }
+            if *col.get_hidden() {
+                sh.hidden_cols.insert(c);
+            }
+        }
+        for row in ws.get_row_dimensions() {
+            let r = *row.get_row_num() - 1;
+            if *row.get_custom_height() && *row.get_height() > 0.0 {
+                sh.row_heights.insert(r, (*row.get_height() * 4.0 / 3.0).round() as f32);
+            }
+            if *row.get_hidden() {
+                sh.hidden_rows.insert(r);
+            }
+        }
+        for m in ws.get_merge_cells() {
+            if let Some(rg) = parse_range(&m.get_range()) {
+                sh.merges.push(rg);
+            }
+        }
+        for view in ws.get_sheets_views().get_sheet_view_list() {
+            if let Some(p) = view.get_pane() {
+                if matches!(p.get_state(), umya::PaneStateValues::Frozen | umya::PaneStateValues::FrozenSplit) {
+                    sh.freeze_cols = *p.get_horizontal_split() as u32;
+                    sh.freeze_rows = *p.get_vertical_split() as u32;
+                }
+            }
+        }
+        if let Some(af) = ws.get_auto_filter() {
+            if let Some(rg) = parse_range(&af.get_range().get_range()) {
+                sh.autofilter = Some(AutoFilter { range: rg, filters: HashMap::new() });
+            }
+        }
+        if let Some(tc) = ws.get_tab_color() {
+            sh.tab_color = conv_color(tc, theme);
+        }
+        wb.sheets.push(sh);
+    }
+    Ok(wb)
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+use rust_xlsxwriter as xw;
+
+fn xw_border(b: &Border) -> xw::FormatBorder {
+    match b.style {
+        BorderStyle::None => xw::FormatBorder::None,
+        BorderStyle::Thin => xw::FormatBorder::Thin,
+        BorderStyle::Medium => xw::FormatBorder::Medium,
+        BorderStyle::Thick => xw::FormatBorder::Thick,
+        BorderStyle::Dashed => xw::FormatBorder::Dashed,
+        BorderStyle::Dotted => xw::FormatBorder::Dotted,
+        BorderStyle::Double => xw::FormatBorder::Double,
+        BorderStyle::Hair => xw::FormatBorder::Hair,
+    }
+}
+
+pub fn to_format(st: &Style) -> xw::Format {
+    let mut f = xw::Format::new();
+    if st.num_fmt != "General" {
+        f = f.set_num_format(&st.num_fmt);
+    }
+    if st.font_name != DEFAULT_FONT {
+        f = f.set_font_name(&st.font_name);
+    }
+    if st.font_size != 110 {
+        f = f.set_font_size(st.font_size as f64 / 10.0);
+    }
+    if st.bold {
+        f = f.set_bold();
+    }
+    if st.italic {
+        f = f.set_italic();
+    }
+    if st.strike {
+        f = f.set_font_strikethrough();
+    }
+    f = match st.underline {
+        Underline::None => f,
+        Underline::Single => f.set_underline(xw::FormatUnderline::Single),
+        Underline::Double => f.set_underline(xw::FormatUnderline::Double),
+        Underline::SingleAccounting => f.set_underline(xw::FormatUnderline::SingleAccounting),
+        Underline::DoubleAccounting => f.set_underline(xw::FormatUnderline::DoubleAccounting),
+    };
+    f = match st.script {
+        1 => f.set_font_script(xw::FormatScript::Superscript),
+        2 => f.set_font_script(xw::FormatScript::Subscript),
+        _ => f,
+    };
+    if let Some(c) = st.font_color {
+        f = f.set_font_color(xw::Color::RGB(c));
+    }
+    if let Some(c) = st.fill {
+        f = f.set_background_color(xw::Color::RGB(c)).set_pattern(xw::FormatPattern::Solid);
+    }
+    f = match st.h_align {
+        HAlign::General => f,
+        HAlign::Left => f.set_align(xw::FormatAlign::Left),
+        HAlign::Center => f.set_align(xw::FormatAlign::Center),
+        HAlign::Right => f.set_align(xw::FormatAlign::Right),
+        HAlign::Fill => f.set_align(xw::FormatAlign::Fill),
+        HAlign::Justify => f.set_align(xw::FormatAlign::Justify),
+        HAlign::CenterAcross => f.set_align(xw::FormatAlign::CenterAcross),
+    };
+    f = match st.v_align {
+        VAlign::Top => f.set_align(xw::FormatAlign::Top),
+        VAlign::Center => f.set_align(xw::FormatAlign::VerticalCenter),
+        VAlign::Bottom => f,
+    };
+    if st.wrap {
+        f = f.set_text_wrap();
+    }
+    if st.shrink {
+        f = f.set_shrink();
+    }
+    if st.indent > 0 {
+        f = f.set_indent(st.indent);
+    }
+    if st.rotation != 0 {
+        f = f.set_rotation(st.rotation);
+    }
+    for (b, which) in [(&st.left, 0), (&st.right, 1), (&st.top, 2), (&st.bottom, 3)] {
+        if b.style != BorderStyle::None {
+            let bs = xw_border(b);
+            let col = xw::Color::RGB(b.color);
+            f = match which {
+                0 => f.set_border_left(bs).set_border_left_color(col),
+                1 => f.set_border_right(bs).set_border_right_color(col),
+                2 => f.set_border_top(bs).set_border_top_color(col),
+                _ => f.set_border_bottom(bs).set_border_bottom_color(col),
+            };
+        }
+    }
+    if !st.locked {
+        f = f.set_unlocked();
+    }
+    if st.hidden {
+        f = f.set_hidden();
+    }
+    f
+}
+
+fn cf_format(cf: &CfFormat) -> xw::Format {
+    let mut f = xw::Format::new();
+    if let Some(c) = cf.fill {
+        f = f.set_background_color(xw::Color::RGB(c));
+    }
+    if let Some(c) = cf.font_color {
+        f = f.set_font_color(xw::Color::RGB(c));
+    }
+    if cf.bold {
+        f = f.set_bold();
+    }
+    if cf.italic {
+        f = f.set_italic();
+    }
+    f
+}
+
+fn cf_value(s: &str) -> xw::ConditionalFormatValue {
+    if let Some(f) = s.strip_prefix('=') {
+        return xw::ConditionalFormatValue::from(format!("={}", f).as_str());
+    }
+    match s.parse::<f64>() {
+        Ok(n) => xw::ConditionalFormatValue::from(n),
+        Err(_) => xw::ConditionalFormatValue::from(format!("\"{}\"", s.replace('"', "\"\"")).as_str()),
+    }
+}
+
+fn add_cf(ws: &mut xw::Worksheet, cf: &CondFormat) -> Result<(), xw::XlsxError> {
+    let r = cf.range;
+    let fmt = cf_format(&cf.format);
+    let (r1, c1, r2, c2) = (r.r1, r.c1 as u16, r.r2, r.c2 as u16);
+    match &cf.rule {
+        CfRule::CellIs { op, v1, v2 } => {
+            use xw::ConditionalFormatCellRule as C;
+            let rule = match op.as_str() {
+                ">" => C::GreaterThan(cf_value(v1)),
+                "<" => C::LessThan(cf_value(v1)),
+                ">=" => C::GreaterThanOrEqualTo(cf_value(v1)),
+                "<=" => C::LessThanOrEqualTo(cf_value(v1)),
+                "=" => C::EqualTo(cf_value(v1)),
+                "<>" => C::NotEqualTo(cf_value(v1)),
+                "between" => C::Between(cf_value(v1), cf_value(v2)),
+                _ => C::NotBetween(cf_value(v1), cf_value(v2)),
+            };
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatCell::new().set_rule(rule).set_format(fmt))?;
+        }
+        CfRule::TextContains(t) | CfRule::BeginsWith(t) | CfRule::EndsWith(t) => {
+            use xw::ConditionalFormatTextRule as T;
+            let rule = match &cf.rule {
+                CfRule::TextContains(_) => T::Contains(t.clone()),
+                CfRule::BeginsWith(_) => T::BeginsWith(t.clone()),
+                _ => T::EndsWith(t.clone()),
+            };
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatText::new().set_rule(rule).set_format(fmt))?;
+        }
+        CfRule::Duplicate => {
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatDuplicate::new().set_format(fmt))?;
+        }
+        CfRule::Unique => {
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatDuplicate::new().invert().set_format(fmt))?;
+        }
+        CfRule::Top { n, percent, bottom } => {
+            use xw::ConditionalFormatTopRule as T;
+            let rule = match (percent, bottom) {
+                (false, false) => T::Top(*n as u16),
+                (false, true) => T::Bottom(*n as u16),
+                (true, false) => T::TopPercent(*n as u16),
+                (true, true) => T::BottomPercent(*n as u16),
+            };
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatTop::new().set_rule(rule).set_format(fmt))?;
+        }
+        CfRule::Average { above } => {
+            let rule = if *above { xw::ConditionalFormatAverageRule::AboveAverage } else { xw::ConditionalFormatAverageRule::BelowAverage };
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatAverage::new().set_rule(rule).set_format(fmt))?;
+        }
+        CfRule::Blanks => {
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatBlank::new().set_format(fmt))?;
+        }
+        CfRule::NoBlanks => {
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatBlank::new().invert().set_format(fmt))?;
+        }
+        CfRule::Errors => {
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatError::new().set_format(fmt))?;
+        }
+        CfRule::Formula(f) => {
+            let f = if f.starts_with('=') { f.clone() } else { format!("={}", f) };
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatFormula::new().set_rule(f.as_str()).set_format(fmt))?;
+        }
+        CfRule::ColorScale2 { min, max } => {
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormat2ColorScale::new().set_minimum_color(xw::Color::RGB(*min)).set_maximum_color(xw::Color::RGB(*max)))?;
+        }
+        CfRule::ColorScale3 { min, mid, max } => {
+            ws.add_conditional_format(
+                r1,
+                c1,
+                r2,
+                c2,
+                &xw::ConditionalFormat3ColorScale::new().set_minimum_color(xw::Color::RGB(*min)).set_midpoint_color(xw::Color::RGB(*mid)).set_maximum_color(xw::Color::RGB(*max)),
+            )?;
+        }
+        CfRule::DataBar { color } => {
+            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatDataBar::new().set_fill_color(xw::Color::RGB(*color)))?;
+        }
+    }
+    Ok(())
+}
+
+fn runs(levels: &HashMap<u32, u8>, level: u8) -> Vec<(u32, u32)> {
+    let mut idx: Vec<u32> = levels.iter().filter(|(_, l)| **l >= level).map(|(i, _)| *i).collect();
+    idx.sort();
+    let mut out = Vec::new();
+    for i in idx {
+        match out.last_mut() {
+            Some((_, e)) if *e + 1 == i => *e = i,
+            _ => out.push((i, i)),
+        }
+    }
+    out
+}
+
+pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
+    let e = |e: xw::XlsxError| format!("Could not write XLSX: {}", e);
+    let mut book = xw::Workbook::new();
+    let formats: Vec<xw::Format> = wb.styles.iter().map(to_format).collect();
+    let mut warnings = Vec::new();
+    for (si, sh) in wb.sheets.iter().enumerate() {
+        let ws = book.add_worksheet();
+        ws.set_name(&sh.name).map_err(e)?;
+        if sh.hidden && si != wb.active {
+            ws.set_hidden(true);
+        }
+        if si == wb.active && si != 0 {
+            ws.set_active(true);
+        }
+        if let Some(tc) = sh.tab_color {
+            ws.set_tab_color(xw::Color::RGB(tc));
+        }
+        if !sh.show_gridlines {
+            ws.set_screen_gridlines(false);
+        }
+        for (c, w) in sh.col_widths.iter() {
+            ws.set_column_width_pixels(*c as u16, *w as u16).map_err(e)?;
+        }
+        for (r, h) in sh.row_heights.iter() {
+            ws.set_row_height_pixels(*r, *h as u16).map_err(e)?;
+        }
+        for (c, s) in sh.col_styles.iter() {
+            ws.set_column_format(*c as u16, &formats[*s as usize]).map_err(e)?;
+        }
+        for (r, s) in sh.row_styles.iter() {
+            ws.set_row_format(*r, &formats[*s as usize]).map_err(e)?;
+        }
+        for m in &sh.merges {
+            if m.rows() * m.cols() > 1 {
+                let st = sh.style_id(m.r1, m.c1);
+                ws.merge_range(m.r1, m.c1 as u16, m.r2, m.c2 as u16, "", &formats[st as usize]).map_err(e)?;
+            }
+        }
+        for ((r, c), cell) in sh.cells.iter() {
+            let (r, c16) = (*r, *c as u16);
+            let fmt = &formats[cell.style as usize];
+            if let Some(f) = &cell.formula {
+                let mut fo = xw::Formula::new(format!("={}", f));
+                let res = cell.value.display_raw();
+                fo = fo.set_result(res);
+                ws.write_formula_with_format(r, c16, fo, fmt).map_err(e)?;
+                continue;
+            }
+            match &cell.value {
+                Value::Number(n) => {
+                    ws.write_number_with_format(r, c16, *n, fmt).map_err(e)?;
+                }
+                Value::Text(t) => {
+                    ws.write_string_with_format(r, c16, t, fmt).map_err(e)?;
+                }
+                Value::Bool(b) => {
+                    ws.write_boolean_with_format(r, c16, *b, fmt).map_err(e)?;
+                }
+                Value::Error(er) => {
+                    let f = if *er == XlError::NA { "=NA()".to_string() } else { format!("={}", er.as_str()) };
+                    ws.write_formula_with_format(r, c16, xw::Formula::new(f).set_result(er.as_str()), fmt).map_err(e)?;
+                }
+                Value::Empty => {
+                    if cell.style != 0 {
+                        ws.write_blank(r, c16, fmt).map_err(e)?;
+                    }
+                }
+            }
+        }
+        // outline groups (nested levels)
+        let max_r = sh.row_outline.values().copied().max().unwrap_or(0).min(7);
+        for lvl in 1..=max_r {
+            for (a, b) in runs(&sh.row_outline, lvl) {
+                ws.group_rows(a, b).map_err(e)?;
+            }
+        }
+        let max_c = sh.col_outline.values().copied().max().unwrap_or(0).min(7);
+        for lvl in 1..=max_c {
+            for (a, b) in runs(&sh.col_outline, lvl) {
+                ws.group_columns(a as u16, b as u16).map_err(e)?;
+            }
+        }
+        for r in sh.hidden_rows.iter().chain(sh.filtered_rows.iter()) {
+            ws.set_row_hidden(*r).map_err(e)?;
+        }
+        for c in sh.hidden_cols.iter() {
+            ws.set_column_hidden(*c as u16).map_err(e)?;
+        }
+        if sh.freeze_rows > 0 || sh.freeze_cols > 0 {
+            ws.set_freeze_panes(sh.freeze_rows, sh.freeze_cols as u16).map_err(e)?;
+        }
+        if let Some(af) = &sh.autofilter {
+            let r: Range = af.range;
+            ws.autofilter(r.r1, r.c1 as u16, r.r2, r.c2 as u16).map_err(e)?;
+            for (col, flt) in af.filters.iter() {
+                if let ColFilter::Values(set) = flt {
+                    let mut cond = xw::FilterCondition::new();
+                    for v in set {
+                        if v.is_empty() {
+                            cond = cond.add_list_blanks_filter();
+                        } else {
+                            cond = cond.add_list_filter(v.as_str());
+                        }
+                    }
+                    let _ = ws.filter_column(*col as u16, &cond);
+                }
+            }
+            let _ = ws.filter_automatic_off();
+        }
+        for cf in &sh.cond_formats {
+            if let Err(er) = add_cf(ws, cf) {
+                warnings.push(format!("Conditional format on {} skipped: {}", cf.range.to_a1(), er));
+            }
+        }
+    }
+    book.save(path).map_err(e)?;
+    Ok(warnings)
+}

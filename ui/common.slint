@@ -1,0 +1,468 @@
+// Shared theme, globals and small widgets.
+
+export struct CellVM {
+    x: length, y: length, w: length, h: length,
+    tx: length, tw: length,
+    text: string, text2: string,
+    align: int, valign: int,
+    color: color, bg: color, has-bg: bool,
+    bold: bool, italic: bool, underline: int, strike: bool,
+    size: length, family: string, wrap: bool,
+    bl: length, br: length, bt: length, bb: length,
+    blc: color, brc: color, btc: color, bbc: color,
+    bar: float, bar-color: color,
+    filter-btn: bool, filter-active: bool,
+    uw: length,
+    row: int, col: int,
+}
+
+export struct HeaderVM { pos: length, size: length, label: string, selected: bool, index: int, filtered: bool }
+export struct LineVM { pos: length, len: length, thick: bool }
+export struct TabVM { name: string, active: bool, color: color, has-color: bool, index: int }
+export struct OutlineVM { x: length, y: length, w: length, h: length, kind: int, plus: bool, level: int, start: int, end: int }
+export struct MenuEntryVM { label: string, cmd: string, separator: bool, checked: bool, shortcut: string }
+export struct CheckItemVM { label: string, key: string, checked: bool }
+export struct SortLevelVM { col: int, ascending: bool }
+export struct RuleVM { text: string, range: string }
+export struct TcColVM { header: string, selected: bool, cells: [string], chars: int }
+export struct RectVM { show: bool, x: length, y: length, w: length, h: length }
+export struct PaneVM {
+    show: bool, x: length, y: length, w: length, h: length, ox: length, oy: length, cw: length, ch: length,
+    sel: RectVM, act: RectVM, mq: RectVM, ghost: RectVM, handle: RectVM,
+    vlines: [LineVM], hlines: [LineVM],
+}
+
+export global Theme {
+    out property <color> brand: #5a4fcf;
+    out property <color> brand-dark: #3b3399;
+    out property <color> brand-light: #e9e7fb;
+    out property <color> title-bg: #3f3a8f;
+    out property <color> ribbon-bg: #f7f7f9;
+    out property <color> tabs-bg: #f7f7f9;
+    out property <color> border: #d6d6dc;
+    out property <color> header-bg: #f3f3f6;
+    out property <color> header-sel: #dcd8f7;
+    out property <color> header-text: #44444c;
+    out property <color> grid-line: #e1e1e6;
+    out property <color> text: #242424;
+    out property <color> muted: #6b6b73;
+    out property <color> hover: #e8e6f6;
+    out property <color> pressed: #d6d1f4;
+    out property <color> sel-fill: #5a4fcf1f;
+    out property <length> font-ui: 12px;
+}
+
+export global State {
+    // grid: four panes (frozen/frozen, frozen rows, frozen cols, scrolling)
+    in property <PaneVM> pane0; in property <PaneVM> pane1; in property <PaneVM> pane2; in property <PaneVM> pane3;
+    in property <[CellVM]> cells0; in property <[CellVM]> cells1; in property <[CellVM]> cells2; in property <[CellVM]> cells3;
+    in property <[HeaderVM]> col-headers;
+    in property <[HeaderVM]> col-headers-f;
+    in property <[HeaderVM]> row-headers;
+    in property <[HeaderVM]> row-headers-f;
+    in property <length> frozen-w;
+    in property <length> frozen-h;
+    in property <length> hdr-off-x;
+    in property <length> hdr-off-y;
+    in property <int> drag-kind;
+    in-out property <length> tabs-w: -1px;
+    in-out property <length> fbar-h: 30px;
+    in property <[OutlineVM]> row-outline;
+    in property <[OutlineVM]> col-outline;
+    in property <length> row-outline-w;
+    in property <length> col-outline-h;
+    in property <int> row-levels;
+    in property <int> col-levels;
+    in property <length> row-header-w: 46px;
+    in property <length> col-header-h: 22px;
+    in property <bool> show-headings: true;
+    in property <bool> show-formula-bar: true;
+    in property <bool> freeze-show-x; in property <bool> freeze-show-y;
+    in property <bool> resize-guide;
+    in property <length> resize-pos;
+    in property <bool> resize-vertical;
+    // editing
+    in-out property <bool> editing;
+    in-out property <bool> edit-in-bar;
+    in-out property <string> edit-text;
+    in property <length> edit-x; in property <length> edit-y; in property <length> edit-w; in property <length> edit-h;
+    in property <string> edit-family: "Carlito";
+    in property <length> edit-size: 14.6px;
+    in property <bool> edit-bold;
+    in property <bool> edit-italic;
+    in property <int> edit-align;
+    in property <int> edit-caret: -1;
+    in property <int> edit-caret-serial;
+    in-out property <int> edit-cursor;
+    in-out property <length> grid-abs-x;
+    in-out property <length> grid-abs-y;
+    in property <int> edit-focus-serial;
+    in property <int> grid-focus-serial;
+    in property <string> name-box;
+    in property <string> formula-text;
+    // sheet tabs
+    in property <[TabVM]> tabs;
+    in property <int> tab-first;
+    in-out property <int> renaming-tab: -1;
+    // scroll
+    in property <float> vs-value; in property <float> vs-max: 100; in property <float> vs-page: 30;
+    in property <float> hs-value; in property <float> hs-max: 50; in property <float> hs-page: 15;
+    // status
+    in property <string> mode: "Ready";
+    in property <string> status;
+    in property <string> stats;
+    in property <int> zoom: 100;
+    in property <string> keytips;
+    // ribbon state
+    in-out property <int> ribbon-tab: 1;
+    in property <bool> ribbon-collapsed;
+    in property <string> font-name: "Calibri";
+    in property <string> font-size: "11";
+    in property <bool> is-bold; in property <bool> is-italic; in property <bool> is-underline; in property <bool> is-strike;
+    in property <int> h-align; in property <int> v-align: 2;
+    in property <bool> is-wrap; in property <bool> is-merged;
+    in property <string> numfmt-name: "General";
+    in property <bool> filter-on;
+    in property <bool> show-formulas;
+    in property <bool> show-gridlines: true;
+    in property <bool> painter-on;
+    in property <color> last-fill: #ffff00;
+    in property <color> last-font-color: #c00000;
+    in property <bool> can-undo; in property <bool> can-redo;
+    in property <string> title: "Book1";
+    in property <[string]> recent;
+    in property <bool> backstage;
+    // popup menu
+    in-out property <bool> menu-open;
+    in property <[MenuEntryVM]> menu-items;
+    in property <length> menu-x; in property <length> menu-y;
+    // colour palette
+    in-out property <bool> palette-open;
+    in property <string> palette-target;
+    in property <length> palette-x; in property <length> palette-y;
+    // dialogs
+    in-out property <string> dialog;
+}
+
+export global Api {
+    callback command(string);
+    callback key(KeyEvent) -> bool;
+    callback key-up(KeyEvent) -> bool;
+    callback edit-key(KeyEvent) -> bool;
+    callback edit-changed(string);
+    callback grid-pointer(string, length, length, bool, bool, bool);
+    callback grid-scroll(length, length, bool, bool);
+    callback header-pointer(string, bool, length, length, bool, bool);
+    pure callback header-hover(bool, length) -> bool;
+    pure callback grid-cursor(length, length) -> int;
+    callback outline-click(OutlineVM, bool);
+    callback outline-level(bool, int);
+    callback viewport(length, length);
+    callback vscroll(float);
+    callback hscroll(float);
+    callback tab-click(int, bool, bool);
+    callback tab-double(int);
+    callback tab-rename(int, string);
+    callback tab-menu(int, length, length);
+    callback start-bar-edit();
+    callback name-box(string);
+    callback set-font(string);
+    callback set-size(string);
+    callback set-numfmt(int);
+    callback pick-color(string, color);
+    callback menu-cmd(string);
+    callback filter-click(int, int, length, length);
+    callback zoom(int);
+    callback open-menu(string, length, length);
+    callback open-palette(string, length, length);
+}
+
+// ---------------------------------------------------------------------------
+
+export component Icon inherits Image {
+    in property <string> name;
+    width: 18px; height: 18px;
+    colorize: Theme.text;
+    source:
+        name == "paste" ? @image-url("icons/paste.svg") :
+        name == "cut" ? @image-url("icons/cut.svg") :
+        name == "copy" ? @image-url("icons/copy.svg") :
+        name == "painter" ? @image-url("icons/painter.svg") :
+        name == "align-left" ? @image-url("icons/align-left.svg") :
+        name == "align-center" ? @image-url("icons/align-center.svg") :
+        name == "align-right" ? @image-url("icons/align-right.svg") :
+        name == "align-top" ? @image-url("icons/align-top.svg") :
+        name == "align-middle" ? @image-url("icons/align-middle.svg") :
+        name == "align-bottom" ? @image-url("icons/align-bottom.svg") :
+        name == "wrap" ? @image-url("icons/wrap.svg") :
+        name == "merge" ? @image-url("icons/merge.svg") :
+        name == "indent-dec" ? @image-url("icons/indent-dec.svg") :
+        name == "indent-inc" ? @image-url("icons/indent-inc.svg") :
+        name == "borders" ? @image-url("icons/borders.svg") :
+        name == "fill" ? @image-url("icons/fill.svg") :
+        name == "cond" ? @image-url("icons/cond.svg") :
+        name == "insert" ? @image-url("icons/insert.svg") :
+        name == "delete" ? @image-url("icons/delete.svg") :
+        name == "format" ? @image-url("icons/format.svg") :
+        name == "sort" ? @image-url("icons/sort.svg") :
+        name == "filter" ? @image-url("icons/filter.svg") :
+        name == "filter-clear" ? @image-url("icons/filter-clear.svg") :
+        name == "reapply" ? @image-url("icons/reapply.svg") :
+        name == "clear" ? @image-url("icons/clear.svg") :
+        name == "find" ? @image-url("icons/find.svg") :
+        name == "freeze" ? @image-url("icons/freeze.svg") :
+        name == "group" ? @image-url("icons/group.svg") :
+        name == "ungroup" ? @image-url("icons/ungroup.svg") :
+        name == "show-detail" ? @image-url("icons/show-detail.svg") :
+        name == "hide-detail" ? @image-url("icons/hide-detail.svg") :
+        name == "dedupe" ? @image-url("icons/dedupe.svg") :
+        name == "text-cols" ? @image-url("icons/text-cols.svg") :
+        name == "save" ? @image-url("icons/save.svg") :
+        name == "open" ? @image-url("icons/open.svg") :
+        name == "new" ? @image-url("icons/new.svg") :
+        name == "undo" ? @image-url("icons/undo.svg") :
+        name == "redo" ? @image-url("icons/redo.svg") :
+        name == "calc" ? @image-url("icons/calc.svg") :
+        name == "gridlines" ? @image-url("icons/gridlines.svg") :
+        name == "zoom-in" ? @image-url("icons/zoom-in.svg") :
+        name == "zoom-out" ? @image-url("icons/zoom-out.svg") :
+        name == "fill-down" ? @image-url("icons/fill-down.svg") :
+        name == "sheet" ? @image-url("icons/sheet.svg") :
+        name == "chevron-down" ? @image-url("icons/chevron-down.svg") :
+        name == "func" ? @image-url("icons/func.svg") :
+        name == "close" ? @image-url("icons/close.svg") :
+        name == "check" ? @image-url("icons/check.svg") :
+        name == "exit" ? @image-url("icons/exit.svg") :
+        name == "width" ? @image-url("icons/width.svg") :
+        name == "manage" ? @image-url("icons/manage.svg") :
+        @image-url("icons/sheet.svg");
+}
+
+// Large ribbon button (icon above label)
+export component BigButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> dropdown;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    in property <bool> split;
+    callback clicked(length, length);
+    callback drop(length, length);
+    width: max(52px, lbl.preferred-width + 10px);
+    height: 66px;
+    border-radius: 4px;
+    background: !enabled ? transparent : ta.pressed ? Theme.pressed : (ta.has-hover || active) ? Theme.hover : transparent;
+    border-width: active ? 1px : 0px;
+    border-color: Theme.brand;
+    opacity: enabled ? 1 : 0.45;
+    VerticalLayout {
+        padding-top: 6px; spacing: 2px; alignment: start;
+        HorizontalLayout {
+            alignment: center;
+            if root.glyph == "": Icon { name: root.icon; width: 26px; height: 26px; }
+            if root.glyph != "": Text { text: root.glyph; font-size: 20px; font-weight: 700; color: Theme.brand-dark; width: 26px; height: 26px; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        lbl := Text { text: root.label + (root.dropdown ? " ▾" : ""); font-size: 11px; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            if root.dropdown && (!root.split || self.mouse-y > 36px) {
+                root.drop(root.absolute-position.x, root.absolute-position.y + root.height);
+            } else {
+                root.clicked(root.absolute-position.x, root.absolute-position.y + root.height);
+            }
+        }
+    }
+    if root.split && ta.has-hover: Rectangle { y: 36px; height: 1px; background: Theme.border; }
+}
+
+// Combo-like dropdown field that opens a Rust-driven menu
+export component ComboLike inherits Rectangle {
+    in property <string> value;
+    callback clicked(length, length);
+    height: 24px;
+    background: white;
+    border-width: 1px; border-color: ta.has-hover ? Theme.brand : Theme.border;
+    border-radius: 3px;
+    HorizontalLayout {
+        padding-left: 6px; padding-right: 4px;
+        Text { text: root.value; font-size: 11.5px; vertical-alignment: center; color: Theme.text; horizontal-stretch: 1; overflow: elide; }
+        Text { text: "▾"; font-size: 10px; vertical-alignment: center; color: Theme.muted; }
+    }
+    ta := TouchArea { clicked => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); } }
+}
+
+// Small ribbon button (icon, optional label)
+export component SmallButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> dropdown;
+    in property <bool> enabled: true;
+    in property <bool> glyph-bold;
+    in property <bool> glyph-italic;
+    in property <bool> glyph-underline;
+    in property <bool> glyph-strike;
+    in property <length> glyph-size: 14px;
+    in property <color> swatch: transparent;
+    callback clicked(length, length);
+    callback drop-clicked(length, length);
+    height: 24px;
+    min-width: 26px;
+    border-radius: 3px;
+    background: ta.pressed ? Theme.pressed : (ta.has-hover || active) ? Theme.hover : transparent;
+    border-width: active ? 1px : 0px;
+    border-color: Theme.brand;
+    opacity: enabled ? 1 : 0.45;
+    HorizontalLayout {
+        padding-left: 4px; padding-right: 4px; spacing: 3px; alignment: start;
+        VerticalLayout {
+            alignment: center;
+            if root.glyph == "" && root.icon != "": Icon { name: root.icon; }
+            if root.glyph != "": Rectangle {
+                width: max(16px, g.preferred-width); height: 18px;
+                g := Text { text: root.glyph; font-size: root.glyph-size; y: (18px - self.preferred-height) / 2; font-weight: root.glyph-bold ? 800 : 500; font-italic: root.glyph-italic; color: Theme.text; font-family: "serif"; }
+                if root.glyph-underline: Rectangle { y: 16px; height: 1px; width: g.preferred-width; background: Theme.text; }
+                if root.glyph-strike: Rectangle { y: 9px; height: 1px; width: g.preferred-width; background: Theme.text; }
+            }
+            if root.swatch != transparent: Rectangle { height: 3px; background: root.swatch; }
+        }
+        if root.label != "": Text { text: root.label; font-size: 11.5px; vertical-alignment: center; color: Theme.text; }
+        if root.dropdown: Text { text: "▾"; font-size: 10px; vertical-alignment: center; color: Theme.muted; }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            if root.dropdown && self.mouse-x > root.width - 12px {
+                root.drop-clicked(root.absolute-position.x, root.absolute-position.y + root.height);
+            } else {
+                root.clicked(root.absolute-position.x, root.absolute-position.y + root.height);
+            }
+        }
+    }
+}
+
+export component RibbonGroup inherits Rectangle {
+    in property <string> title;
+    in property <bool> launcher;
+    callback launch();
+    min-width: lay.min-width;
+    lay := VerticalLayout {
+        padding-left: 4px; padding-right: 4px; padding-top: 3px; padding-bottom: 1px; spacing: 0px;
+        Rectangle { vertical-stretch: 1; @children }
+        HorizontalLayout {
+            height: 16px;
+            Text { text: root.title; font-size: 10.5px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
+            if root.launcher: Rectangle {
+                width: 14px;
+                Text { text: "↘"; font-size: 10px; color: Theme.muted; }
+                TouchArea { clicked => { root.launch(); } }
+            }
+        }
+    }
+    Rectangle { x: parent.width - 1px; y: 6px; width: 1px; height: parent.height - 12px; background: Theme.border; }
+}
+
+// Scrollbar mapping to row/column index ranges.
+export component XScrollBar inherits Rectangle {
+    in property <bool> vertical: true;
+    in property <float> value;
+    in property <float> maximum: 100;
+    in property <float> page: 10;
+    callback scrolled(float);
+    property <length> track: (vertical ? self.height : self.width) - 2 * 16px;
+    property <length> thumb: max(24px, track * min(1, page / max(1, maximum + page)));
+    property <length> thumb-pos: 16px + (track - thumb) * min(1, value / max(1, maximum));
+    property <float> drag-start-value;
+    property <length> drag-start-pos;
+    background: #f1f1f4;
+    // arrows
+    Rectangle {
+        x: 0; y: 0;
+        width: vertical ? parent.width : 16px; height: vertical ? 16px : parent.height;
+        Text { text: vertical ? "▲" : "◀"; font-size: 8px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { clicked => { root.scrolled(max(0, root.value - 1)); } }
+    }
+    Rectangle {
+        x: vertical ? 0 : parent.width - 16px; y: vertical ? parent.height - 16px : 0;
+        width: vertical ? parent.width : 16px; height: vertical ? 16px : parent.height;
+        Text { text: vertical ? "▼" : "▶"; font-size: 8px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { clicked => { root.scrolled(root.value + 1); } }
+    }
+    // track paging
+    TouchArea {
+        x: vertical ? 0 : 16px; y: vertical ? 16px : 0;
+        width: vertical ? parent.width : root.track; height: vertical ? root.track : parent.height;
+        clicked => {
+            if (root.vertical ? self.mouse-y + 16px : self.mouse-x + 16px) < root.thumb-pos {
+                root.scrolled(max(0, root.value - root.page));
+            } else {
+                root.scrolled(min(root.maximum, root.value + root.page));
+            }
+        }
+    }
+    th := Rectangle {
+        x: vertical ? 3px : root.thumb-pos; y: vertical ? root.thumb-pos : 3px;
+        width: vertical ? parent.width - 6px : root.thumb; height: vertical ? root.thumb : parent.height - 6px;
+        border-radius: 4px;
+        background: tt.pressed ? #8c86c9 : tt.has-hover ? #a9a5d6 : #c4c4cc;
+        tt := TouchArea {
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    root.drag-start-value = root.value;
+                    root.drag-start-pos = root.vertical ? self.absolute-position.y + self.mouse-y : self.absolute-position.x + self.mouse-x;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    // absolute pointer position: the thumb itself moves while dragging
+                    let delta = (root.vertical ? self.absolute-position.y + self.mouse-y : self.absolute-position.x + self.mouse-x) - root.drag-start-pos;
+                    let span = max(1px, root.track - root.thumb);
+                    root.scrolled(max(0, min(root.maximum, root.drag-start-value + delta / span * root.maximum)));
+                }
+            }
+        }
+    }
+}
+
+// Modal dialog frame
+export component DialogFrame inherits Rectangle {
+    in property <string> title;
+    in property <length> panel-width: 420px;
+    in property <length> panel-height: 300px;
+    callback close();
+    background: #00000040;
+    TouchArea { }
+    panel := Rectangle {
+        x: (parent.width - root.panel-width) / 2;
+        y: max(20px, (parent.height - root.panel-height) / 2);
+        width: root.panel-width; height: root.panel-height;
+        background: white;
+        border-radius: 8px;
+        border-width: 1px; border-color: Theme.border;
+        drop-shadow-blur: 18px; drop-shadow-color: #00000050; drop-shadow-offset-y: 4px;
+        VerticalLayout {
+            padding: 0;
+            Rectangle {
+                height: 38px;
+                HorizontalLayout {
+                    padding-left: 16px; padding-right: 6px;
+                    Text { text: root.title; font-size: 14px; font-weight: 600; vertical-alignment: center; color: Theme.text; horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 32px;
+                        Icon { name: "close"; width: 14px; height: 14px; }
+                        TouchArea { clicked => { root.close(); } }
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                @children
+            }
+        }
+    }
+}

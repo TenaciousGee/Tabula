@@ -1,0 +1,896 @@
+import { Button, CheckBox, LineEdit, SpinBox, ComboBox, ListView, TabWidget, StandardListView, ScrollView } from "std-widgets.slint";
+import { Theme, State, Api, DialogFrame, CheckItemVM, SortLevelVM, RuleVM, TcColVM, Icon } from "common.slint";
+
+export global Dlg {
+    // format cells
+    in-out property <int> fc-tab;
+    in property <[string]> fc-categories: ["General", "Number", "Currency", "Accounting", "Date", "Time", "Percentage", "Fraction", "Scientific", "Text", "Custom"];
+    in-out property <int> fc-category;
+    in-out property <string> fc-code;
+    in property <string> fc-preview;
+    in-out property <int> fc-decimals: 2;
+    in-out property <bool> fc-thousands;
+    in-out property <int> fc-symbol;
+    in-out property <int> fc-negative;
+    in property <[string]> fc-type-list;
+    in-out property <int> fc-type-index;
+    in-out property <int> fc-halign;
+    in-out property <int> fc-valign: 2;
+    in-out property <int> fc-indent;
+    in-out property <bool> fc-wrap;
+    in-out property <bool> fc-shrink;
+    in-out property <bool> fc-merge;
+    in-out property <int> fc-rotation;
+    in property <[string]> fonts;
+    in-out property <string> fc-font: "Calibri";
+    in-out property <int> fc-font-style;
+    in-out property <string> fc-size: "11";
+    in-out property <int> fc-underline;
+    in-out property <color> fc-color: #000000;
+    in-out property <bool> fc-color-auto: true;
+    in-out property <bool> fc-strike;
+    in-out property <bool> fc-super;
+    in-out property <bool> fc-sub;
+    in-out property <int> fc-b-left; in-out property <int> fc-b-right; in-out property <int> fc-b-top; in-out property <int> fc-b-bottom;
+    in-out property <int> fc-b-inh; in-out property <int> fc-b-inv;
+    in-out property <int> fc-b-style: 1;
+    in-out property <color> fc-b-color: #000000;
+    in property <bool> fc-multi;
+    in-out property <color> fc-fill: #ffffff;
+    in-out property <bool> fc-fill-none: true;
+    in-out property <bool> fc-locked: true;
+    in-out property <bool> fc-hidden;
+    // sort
+    in property <[string]> sort-columns;
+    in property <[SortLevelVM]> sort-levels;
+    in-out property <bool> sort-header: true;
+    callback sort-set(int, int, bool);
+    // filter popup
+    in property <[CheckItemVM]> flt-items;
+    in-out property <string> flt-search;
+    in property <length> flt-x; in property <length> flt-y;
+    in property <bool> flt-all: true;
+    in-out property <int> flt-op;
+    in-out property <string> flt-value;
+    in property <string> flt-title;
+    callback flt-toggle(int);
+    callback flt-search-changed(string);
+    // remove duplicates
+    in property <[CheckItemVM]> dd-items;
+    in-out property <bool> dd-header: true;
+    callback dd-toggle(int);
+    // text to columns
+    in-out property <bool> tc-fixed;
+    in-out property <bool> tc-tab: true; in-out property <bool> tc-semicolon; in-out property <bool> tc-comma; in-out property <bool> tc-space; in-out property <bool> tc-other;
+    in-out property <string> tc-other-char;
+    in-out property <bool> tc-consecutive;
+    in-out property <int> tc-qualifier;
+    in-out property <string> tc-widths;
+    in-out property <string> tc-dest;
+    in property <[string]> tc-preview;
+    in-out property <int> tc-step: 1;
+    in property <[string]> tc-lines;
+    in property <[int]> tc-breaks;
+    in property <[TcColVM]> tc-cols;
+    in-out property <int> tc-col-fmt;
+    in-out property <int> tc-date-order;
+    in-out property <string> tc-dec: ".";
+    in-out property <string> tc-thou: ",";
+    in-out property <bool> tc-trailing: true;
+    in-out property <bool> tc-adv;
+    in property <string> tc-guess;
+    callback tc-ruler(int, string);
+    callback tc-col-click(int);
+    // sheet list (Go To sheet / Unhide)
+    in property <string> sheets-title;
+    in property <[string]> sheets-items;
+    in-out property <int> sheets-sel;
+    // paste special
+    in-out property <int> ps-what;
+    in-out property <int> ps-op;
+    in-out property <bool> ps-skip;
+    in-out property <bool> ps-transpose;
+    // conditional formatting
+    in-out property <int> cf-type;
+    in-out property <int> cf-op: 4;
+    in-out property <string> cf-v1;
+    in-out property <string> cf-v2;
+    in-out property <int> cf-preset;
+    in-out property <string> cf-range;
+    in-out property <color> cf-custom: #ffc7ce;
+    in-out property <color> cf-c1: #f8696b;
+    in-out property <color> cf-c2: #ffeb84;
+    in-out property <color> cf-c3: #63be7b;
+    in-out property <bool> cf-stop;
+    in property <[RuleVM]> cf-rules;
+    in-out property <int> cf-sel: -1;
+    // find / replace
+    in-out property <string> find-text;
+    in-out property <string> replace-text;
+    in-out property <bool> find-case;
+    in-out property <bool> find-whole;
+    in-out property <bool> find-formulas;
+    in-out property <bool> find-replace-mode;
+    in property <string> find-status;
+    // go to
+    in-out property <string> goto-text;
+    // insert/delete cells
+    in-out property <int> ins-mode: 1;
+    // message box
+    in property <string> msg-title;
+    in property <string> msg-text;
+    in property <int> msg-buttons: 1;
+    // generic input
+    in property <string> input-title;
+    in property <string> input-label;
+    in-out property <string> input-text;
+    in property <[string]> input-choices;
+    in-out property <int> input-choice;
+    // insert function
+    in-out property <string> fn-search;
+    in property <[string]> fn-list;
+    in-out property <int> fn-sel;
+    in property <string> fn-help;
+    callback fn-search-changed(string);
+    // palette
+    callback palette-pick(string, color);
+}
+
+export component Swatches inherits VerticalLayout {
+    in property <string> target;
+    callback picked(color);
+    property <[color]> theme-cols: [#ffffff, #000000, #e7e6e6, #44546a, #4472c4, #ed7d31, #a5a5a5, #ffc000, #5b9bd5, #70ad47];
+    property <[[color]]> tints: [
+        [#f2f2f2, #7f7f7f, #d0cece, #d6dce4, #d9e1f2, #fce4d6, #ededed, #fff2cc, #ddebf7, #e2efda],
+        [#d9d9d9, #595959, #aeaaaa, #acb9ca, #b4c6e7, #f8cbad, #dbdbdb, #ffe699, #bdd7ee, #c6e0b4],
+        [#bfbfbf, #404040, #757171, #8497b0, #8ea9db, #f4b084, #c9c9c9, #ffd966, #9bc2e6, #a9d08e],
+        [#a6a6a6, #262626, #3a3838, #333f4f, #305496, #c65911, #7b7b7b, #bf8f00, #2f75b5, #548235],
+        [#808080, #0d0d0d, #161616, #222b35, #203764, #833c0c, #525252, #806000, #1f4e78, #375623],
+    ];
+    property <[color]> std-cols: [#c00000, #ff0000, #ffc000, #ffff00, #92d050, #00b050, #00b0f0, #0070c0, #002060, #7030a0];
+    spacing: 2px;
+    Text { text: "Theme Colours"; font-size: 11px; color: Theme.muted; }
+    HorizontalLayout { spacing: 3px; for c in theme-cols: Rectangle { width: 16px; height: 16px; background: c; border-width: 1px; border-color: #c8c8c8; TouchArea { clicked => { root.picked(c); } } } }
+    for row in tints: HorizontalLayout { spacing: 3px; for c in row: Rectangle { width: 16px; height: 14px; background: c; border-width: ta.has-hover ? 1px : 0; border-color: #333; ta := TouchArea { clicked => { root.picked(c); } } } }
+    Text { text: "Standard Colours"; font-size: 11px; color: Theme.muted; }
+    HorizontalLayout { spacing: 3px; for c in std-cols: Rectangle { width: 16px; height: 16px; background: c; border-width: 1px; border-color: #c8c8c8; TouchArea { clicked => { root.picked(c); } } } }
+}
+
+component Radio inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> checked;
+    callback clicked();
+    spacing: 6px; height: 22px;
+    Rectangle {
+        width: 14px; height: 14px; y: 4px;
+        border-radius: 7px; border-width: 1px; border-color: checked ? Theme.brand : #888;
+        if checked: Rectangle { x: 3px; y: 3px; width: 8px; height: 8px; border-radius: 4px; background: Theme.brand; }
+    }
+    Text { text: root.text; vertical-alignment: center; font-size: 12px; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component Field inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> label-width: 110px;
+    spacing: 8px;
+    Text { text: root.label; width: root.label-width; vertical-alignment: center; font-size: 12px; }
+    @children
+}
+
+component Buttons inherits HorizontalLayout {
+    in property <string> ok-text: "OK";
+    in property <string> ok-cmd;
+    in property <bool> cancel: true;
+    alignment: end; spacing: 8px;
+    padding: 12px;
+    Button { text: root.ok-text; primary: true; clicked => { Api.command(root.ok-cmd); } }
+    if root.cancel: Button { text: "Cancel"; clicked => { Api.command("dialog-cancel"); } }
+}
+
+component BorderSide inherits Rectangle {
+    in property <int> style;
+    in property <bool> vertical;
+    callback clicked();
+    background: ta.has-hover ? #5a4fcf20 : transparent;
+    Rectangle {
+        x: vertical ? (parent.width - self.width) / 2 : 0;
+        y: vertical ? 0 : (parent.height - self.height) / 2;
+        width: vertical ? (style == 0 ? 1px : style == 2 ? 2px : style >= 3 && style != 4 && style != 5 ? 3px : 1px) : parent.width;
+        height: vertical ? parent.height : (style == 0 ? 1px : style == 2 ? 2px : style >= 3 && style != 4 && style != 5 ? 3px : 1px);
+        background: style == 0 ? #e0e0e0 : Dlg.fc-b-color;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component FormatCellsDialog inherits DialogFrame {
+    title: "Format Cells";
+    panel-width: 660px; panel-height: 560px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 12px; padding-right: 12px;
+        TabWidget {
+            vertical-stretch: 1;
+            current-index <=> Dlg.fc-tab;
+            Tab {
+                title: "Number";
+                HorizontalLayout {
+                    padding: 10px; spacing: 12px;
+                    VerticalLayout {
+                        width: 150px;
+                        Text { text: "Category:"; font-size: 12px; }
+                        StandardListView {
+                            model: [{text: "General"}, {text: "Number"}, {text: "Currency"}, {text: "Accounting"}, {text: "Date"}, {text: "Time"}, {text: "Percentage"}, {text: "Fraction"}, {text: "Scientific"}, {text: "Text"}, {text: "Custom"}];
+                            current-item <=> Dlg.fc-category;
+                            current-item-changed => { Api.command("fc-category"); }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            height: 46px; border-width: 1px; border-color: Theme.border; border-radius: 3px;
+                            VerticalLayout { padding: 6px; Text { text: "Sample"; font-size: 11px; color: Theme.muted; } Text { text: Dlg.fc-preview; font-size: 13px; } }
+                        }
+                        if Dlg.fc-category == 1 || Dlg.fc-category == 2 || Dlg.fc-category == 3 || Dlg.fc-category == 6 || Dlg.fc-category == 8: Field {
+                            label: "Decimal places:";
+                            SpinBox { minimum: 0; maximum: 30; value <=> Dlg.fc-decimals; edited => { Api.command("fc-update"); } }
+                        }
+                        if Dlg.fc-category == 1: CheckBox { text: "Use 1000 Separator (,)"; checked <=> Dlg.fc-thousands; toggled => { Api.command("fc-update"); } }
+                        if Dlg.fc-category == 2 || Dlg.fc-category == 3: Field {
+                            label: "Symbol:";
+                            ComboBox { model: ["£", "$", "€", "None"]; current-index <=> Dlg.fc-symbol; selected => { Api.command("fc-update"); } }
+                        }
+                        if Dlg.fc-category == 1 || Dlg.fc-category == 2: Field {
+                            label: "Negative numbers:";
+                            ComboBox { model: ["-1,234.10", "1,234.10 (red)", "(1,234.10)", "(1,234.10) (red)"]; current-index <=> Dlg.fc-negative; selected => { Api.command("fc-update"); } }
+                        }
+                        if Dlg.fc-category == 4 || Dlg.fc-category == 5 || Dlg.fc-category == 7 || Dlg.fc-category == 10: VerticalLayout {
+                            Text { text: Dlg.fc-category == 10 ? "Type:" : "Type:"; font-size: 12px; }
+                            if Dlg.fc-category == 10: LineEdit { text <=> Dlg.fc-code; edited => { Api.command("fc-preview"); } }
+                            Rectangle {
+                                min-height: 150px; vertical-stretch: 1;
+                                border-width: 1px; border-color: Theme.border;
+                                ListView {
+                                    for t[i] in Dlg.fc-type-list: Rectangle {
+                                        height: 22px;
+                                        background: Dlg.fc-type-index == i ? Theme.brand-light : tta.has-hover ? Theme.hover : transparent;
+                                        Text { x: 6px; text: t; font-size: 12px; vertical-alignment: center; }
+                                        tta := TouchArea { clicked => { Dlg.fc-type-index = i; Api.command("fc-type"); } }
+                                    }
+                                }
+                            }
+                        }
+                        if Dlg.fc-category == 0: Text { text: "General format cells have no specific number format."; wrap: word-wrap; font-size: 12px; color: Theme.muted; }
+                        if Dlg.fc-category == 9: Text { text: "Text format cells are treated as text even when a number is in the cell. The cell is displayed exactly as entered."; wrap: word-wrap; font-size: 12px; color: Theme.muted; }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+            Tab {
+                title: "Alignment";
+                VerticalLayout {
+                    padding: 14px; spacing: 10px; alignment: start;
+                    Text { text: "Text alignment"; font-weight: 600; font-size: 12px; }
+                    Field { label: "Horizontal:"; ComboBox { model: ["General", "Left (Indent)", "Centre", "Right (Indent)", "Fill", "Justify", "Centre Across Selection"]; current-index <=> Dlg.fc-halign; } }
+                    Field { label: "Vertical:"; ComboBox { model: ["Top", "Centre", "Bottom"]; current-index <=> Dlg.fc-valign; } }
+                    Field { label: "Indent:"; SpinBox { minimum: 0; maximum: 15; value <=> Dlg.fc-indent; } }
+                    Text { text: "Text control"; font-weight: 600; font-size: 12px; }
+                    CheckBox { text: "Wrap text"; checked <=> Dlg.fc-wrap; }
+                    CheckBox { text: "Shrink to fit"; checked <=> Dlg.fc-shrink; }
+                    CheckBox { text: "Merge cells"; checked <=> Dlg.fc-merge; }
+                    Field { label: "Orientation (°):"; SpinBox { minimum: -90; maximum: 90; value <=> Dlg.fc-rotation; } }
+                }
+            }
+            Tab {
+                title: "Font";
+                HorizontalLayout {
+                    padding: 14px; spacing: 14px;
+                    VerticalLayout {
+                        spacing: 8px; alignment: start;
+                        Field { label: "Font:"; label-width: 70px; ComboBox { model: Dlg.fonts; current-value <=> Dlg.fc-font; } }
+                        Field { label: "Font style:"; label-width: 70px; ComboBox { model: ["Regular", "Italic", "Bold", "Bold Italic"]; current-index <=> Dlg.fc-font-style; } }
+                        Field { label: "Size:"; label-width: 70px; LineEdit { text <=> Dlg.fc-size; input-type: decimal; } }
+                        Field { label: "Underline:"; label-width: 70px; ComboBox { model: ["None", "Single", "Double", "Single Accounting", "Double Accounting"]; current-index <=> Dlg.fc-underline; } }
+                        Text { text: "Effects"; font-weight: 600; font-size: 12px; }
+                        CheckBox { text: "Strikethrough"; checked <=> Dlg.fc-strike; }
+                        CheckBox { text: "Superscript"; checked <=> Dlg.fc-super; toggled => { if self.checked { Dlg.fc-sub = false; } } }
+                        CheckBox { text: "Subscript"; checked <=> Dlg.fc-sub; toggled => { if self.checked { Dlg.fc-super = false; } } }
+                    }
+                    VerticalLayout {
+                        spacing: 6px; alignment: start;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Colour:"; font-size: 12px; vertical-alignment: center; }
+                            Rectangle { width: 40px; height: 18px; background: Dlg.fc-color-auto ? #000 : Dlg.fc-color; border-width: 1px; border-color: #999; }
+                            Button { text: "Automatic"; clicked => { Dlg.fc-color-auto = true; } }
+                        }
+                        Swatches { picked(c) => { Dlg.fc-color = c; Dlg.fc-color-auto = false; } }
+                        Rectangle {
+                            height: 60px; border-width: 1px; border-color: Theme.border; border-radius: 3px;
+                            Text {
+                                text: "AaBbCcYyZz";
+                                font-family: Dlg.fc-font;
+                                font-size: min(28px, max(8px, Dlg.fc-size.to-float() * 1.33px));
+                                font-weight: Dlg.fc-font-style >= 2 ? 700 : 400;
+                                font-italic: Dlg.fc-font-style == 1 || Dlg.fc-font-style == 3;
+                                color: Dlg.fc-color-auto ? #000 : Dlg.fc-color;
+                            }
+                        }
+                    }
+                }
+            }
+            Tab {
+                title: "Border";
+                HorizontalLayout {
+                    padding: 14px; spacing: 18px;
+                    VerticalLayout {
+                        spacing: 6px; alignment: start; width: 160px;
+                        Text { text: "Line style:"; font-size: 12px; }
+                        for s[i] in ["Thin", "Medium", "Thick", "Dashed", "Dotted", "Double", "Hair"]: Rectangle {
+                            height: 22px;
+                            background: Dlg.fc-b-style == i + 1 ? Theme.brand-light : transparent;
+                            border-radius: 3px;
+                            HorizontalLayout {
+                                padding-left: 6px; spacing: 8px;
+                                Rectangle { width: 60px; Rectangle { y: (parent.height - self.height) / 2; height: i == 1 ? 2px : i == 2 || i == 5 ? 3px : 1px; background: #000; } }
+                                Text { text: s; font-size: 11.5px; vertical-alignment: center; }
+                            }
+                            TouchArea { clicked => { Dlg.fc-b-style = i + 1; } }
+                        }
+                        Text { text: "Colour:"; font-size: 12px; }
+                        Swatches { picked(c) => { Dlg.fc-b-color = c; } }
+                    }
+                    VerticalLayout {
+                        spacing: 10px; alignment: start;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "None"; clicked => { Dlg.fc-b-left = 0; Dlg.fc-b-right = 0; Dlg.fc-b-top = 0; Dlg.fc-b-bottom = 0; Dlg.fc-b-inh = 0; Dlg.fc-b-inv = 0; } }
+                            Button { text: "Outline"; clicked => { Dlg.fc-b-left = Dlg.fc-b-style; Dlg.fc-b-right = Dlg.fc-b-style; Dlg.fc-b-top = Dlg.fc-b-style; Dlg.fc-b-bottom = Dlg.fc-b-style; } }
+                            Button { text: "Inside"; enabled: Dlg.fc-multi; clicked => { Dlg.fc-b-inh = Dlg.fc-b-style; Dlg.fc-b-inv = Dlg.fc-b-style; } }
+                        }
+                        Rectangle {
+                            width: 220px; height: 150px;
+                            background: #fafafa;
+                            Text { x: 30px; y: 30px; width: 160px; height: 90px; text: "Text"; horizontal-alignment: center; vertical-alignment: center; color: #999; }
+                            BorderSide { x: 20px; y: 10px; width: 180px; height: 20px; vertical: false; style: Dlg.fc-b-top; clicked => { Dlg.fc-b-top = Dlg.fc-b-top == Dlg.fc-b-style ? 0 : Dlg.fc-b-style; } }
+                            BorderSide { x: 20px; y: 120px; width: 180px; height: 20px; vertical: false; style: Dlg.fc-b-bottom; clicked => { Dlg.fc-b-bottom = Dlg.fc-b-bottom == Dlg.fc-b-style ? 0 : Dlg.fc-b-style; } }
+                            BorderSide { x: 20px; y: 20px; width: 20px; height: 110px; vertical: true; style: Dlg.fc-b-left; clicked => { Dlg.fc-b-left = Dlg.fc-b-left == Dlg.fc-b-style ? 0 : Dlg.fc-b-style; } }
+                            BorderSide { x: 180px; y: 20px; width: 20px; height: 110px; vertical: true; style: Dlg.fc-b-right; clicked => { Dlg.fc-b-right = Dlg.fc-b-right == Dlg.fc-b-style ? 0 : Dlg.fc-b-style; } }
+                            if Dlg.fc-multi: BorderSide { x: 20px; y: 65px; width: 180px; height: 20px; vertical: false; style: Dlg.fc-b-inh; clicked => { Dlg.fc-b-inh = Dlg.fc-b-inh == Dlg.fc-b-style ? 0 : Dlg.fc-b-style; } }
+                            if Dlg.fc-multi: BorderSide { x: 100px; y: 20px; width: 20px; height: 110px; vertical: true; style: Dlg.fc-b-inv; clicked => { Dlg.fc-b-inv = Dlg.fc-b-inv == Dlg.fc-b-style ? 0 : Dlg.fc-b-style; } }
+                        }
+                        Text { text: "Click the sides of the preview to apply the selected style."; font-size: 11px; color: Theme.muted; wrap: word-wrap; width: 220px; }
+                    }
+                }
+            }
+            Tab {
+                title: "Fill";
+                VerticalLayout {
+                    padding: 14px; spacing: 10px; alignment: start;
+                    HorizontalLayout {
+                        spacing: 10px; alignment: start;
+                        Text { text: "Background colour:"; font-size: 12px; vertical-alignment: center; }
+                        Button { text: "No Colour"; clicked => { Dlg.fc-fill-none = true; } }
+                    }
+                    Swatches { picked(c) => { Dlg.fc-fill = c; Dlg.fc-fill-none = false; } }
+                    Text { text: "Sample"; font-size: 12px; }
+                    Rectangle { height: 40px; width: 300px; background: Dlg.fc-fill-none ? white : Dlg.fc-fill; border-width: 1px; border-color: Theme.border; }
+                }
+            }
+            Tab {
+                title: "Protection";
+                VerticalLayout {
+                    padding: 14px; spacing: 10px; alignment: start;
+                    CheckBox { text: "Locked"; checked <=> Dlg.fc-locked; }
+                    CheckBox { text: "Hidden"; checked <=> Dlg.fc-hidden; }
+                    Text { text: "Locking cells or hiding formulas has no effect until you protect the worksheet. The settings are saved to XLSX for use in Excel."; wrap: word-wrap; font-size: 11.5px; color: Theme.muted; }
+                }
+            }
+        }
+        Buttons { ok-cmd: "fc-ok"; }
+    }
+}
+
+
+export component SortDialog inherits DialogFrame {
+    title: "Sort";
+    panel-width: 560px; panel-height: 360px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px; alignment: start;
+            Button { text: "+ Add Level"; clicked => { Api.command("sort-add-level"); } }
+            Button { text: "Delete Level"; clicked => { Api.command("sort-del-level"); } }
+            Rectangle { horizontal-stretch: 1; }
+            CheckBox { text: "My data has headers"; checked <=> Dlg.sort-header; toggled => { Api.command("sort-header-toggled"); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: ""; width: 70px; }
+            Text { text: "Column"; width: 220px; font-weight: 600; font-size: 12px; }
+            Text { text: "Order"; font-weight: 600; font-size: 12px; }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 6px; alignment: start;
+                for lv[i] in Dlg.sort-levels: HorizontalLayout {
+                    spacing: 8px; height: 30px;
+                    Text { text: i == 0 ? "Sort by" : "Then by"; width: 70px; vertical-alignment: center; font-size: 12px; }
+                    ComboBox { width: 220px; model: Dlg.sort-columns; current-index: lv.col; selected => { Dlg.sort-set(i, self.current-index, lv.ascending); } }
+                    ComboBox { width: 160px; model: ["A to Z (Smallest to Largest)", "Z to A (Largest to Smallest)"]; current-index: lv.ascending ? 0 : 1; selected => { Dlg.sort-set(i, lv.col, self.current-index == 0); } }
+                }
+            }
+        }
+        Buttons { ok-cmd: "sort-ok"; }
+    }
+}
+
+export component FilterPopup inherits Rectangle {
+    background: transparent;
+    TouchArea { clicked => { Api.command("dialog-cancel"); } }
+    Rectangle {
+        x: max(4px, min(Dlg.flt-x, root.width - 270px)); y: max(4px, min(Dlg.flt-y, root.height - 470px));
+        width: 290px; height: 460px;
+        background: white;
+        border-width: 1px; border-color: Theme.border; border-radius: 4px;
+        drop-shadow-blur: 12px; drop-shadow-color: #00000040;
+        TouchArea { }
+        VerticalLayout {
+            padding: 6px; spacing: 2px;
+            for item in [{label: "Sort A to Z", cmd: "flt-sort-az"}, {label: "Sort Z to A", cmd: "flt-sort-za"}, {label: "Clear Filter From \"" + Dlg.flt-title + "\"", cmd: "flt-clear"}]: Rectangle {
+                height: 24px; border-radius: 3px;
+                background: ita.has-hover ? Theme.hover : transparent;
+                Text { x: 8px; text: item.label; font-size: 12px; vertical-alignment: center; overflow: elide; width: parent.width - 12px; }
+                ita := TouchArea { clicked => { Api.command(item.cmd); } }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                spacing: 4px; height: 28px;
+                ComboBox { width: 118px; model: ["(Custom filter)", "equals", "does not equal", "contains", "does not contain", "begins with", "ends with", "greater than", "greater than or equal to", "less than", "less than or equal to"]; current-index <=> Dlg.flt-op; }
+                LineEdit { text <=> Dlg.flt-value; placeholder-text: "value"; }
+            }
+            LineEdit { placeholder-text: "Search"; text <=> Dlg.flt-search; edited(t) => { Dlg.flt-search-changed(t); } }
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px; border-color: Theme.border;
+                ListView {
+                    for it[i] in Dlg.flt-items: Rectangle {
+                        height: 22px;
+                        background: lta.has-hover ? Theme.hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 6px; spacing: 6px;
+                            Rectangle {
+                                width: 13px; height: 13px; y: 4px;
+                                border-width: 1px; border-color: it.checked ? Theme.brand : #888; border-radius: 2px;
+                                background: it.checked ? Theme.brand : white;
+                                if it.checked: Text { text: "✓"; color: white; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Text { text: it.label; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                        }
+                        lta := TouchArea { clicked => { Dlg.flt-toggle(i); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end; spacing: 6px; padding-top: 4px;
+                Button { text: "OK"; primary: true; clicked => { Api.command("flt-ok"); } }
+                Button { text: "Cancel"; clicked => { Api.command("dialog-cancel"); } }
+            }
+        }
+    }
+}
+
+export component DedupeDialog inherits DialogFrame {
+    title: "Remove Duplicates";
+    panel-width: 420px; panel-height: 400px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        Text { text: "To delete duplicate values, select one or more columns that contain duplicates."; wrap: word-wrap; font-size: 12px; }
+        HorizontalLayout {
+            spacing: 8px; alignment: start;
+            Button { text: "Select All"; clicked => { Api.command("dd-all"); } }
+            Button { text: "Unselect All"; clicked => { Api.command("dd-none"); } }
+            Rectangle { horizontal-stretch: 1; }
+            CheckBox { text: "My data has headers"; checked <=> Dlg.dd-header; toggled => { Api.command("dd-header"); } }
+        }
+        Rectangle {
+            vertical-stretch: 1; border-width: 1px; border-color: Theme.border;
+            ListView {
+                for it[i] in Dlg.dd-items: Rectangle {
+                    height: 24px;
+                    HorizontalLayout { padding-left: 6px; CheckBox { text: it.label; checked: it.checked; toggled => { Dlg.dd-toggle(i); } } }
+                }
+            }
+        }
+        Buttons { ok-cmd: "dd-ok"; }
+    }
+}
+
+component TcTable inherits Rectangle {
+    in property <length> cw;
+    in property <bool> clickable;
+    border-width: 1px; border-color: Theme.border; background: #fafafa;
+    Flickable {
+        content-width: lay.preferred-width + 10px;
+        content-height: lay.preferred-height;
+        lay := HorizontalLayout {
+            padding: 4px; spacing: 0; alignment: start;
+            for col[i] in Dlg.tc-cols: Rectangle {
+                width: max(col.chars, 7) * root.cw + 12px;
+                background: col.selected ? #2b2b33 : transparent;
+                border-width: 1px; border-color: #d8d8de;
+                VerticalLayout {
+                    padding-left: 4px; padding-right: 4px; spacing: 0; alignment: start;
+                    Text { text: col.header; font-size: 11px; font-weight: 600; color: col.selected ? white : Theme.brand-dark; height: 18px; vertical-alignment: center; overflow: elide; }
+                    for cell in col.cells: Text { text: cell; font-family: "DejaVu Sans Mono"; font-size: 12px; height: 17px; color: col.selected ? white : Theme.text; overflow: clip; }
+                }
+                if root.clickable: TouchArea { clicked => { Dlg.tc-col-click(i); } }
+            }
+        }
+    }
+}
+
+export component TextToColumnsDialog inherits DialogFrame {
+    title: "Convert Text to Columns Wizard - Step " + Dlg.tc-step + " of 3";
+    panel-width: 660px; panel-height: 540px;
+    close => { Api.command("dialog-cancel"); }
+    probe := Text { text: "0000000000"; font-family: "DejaVu Sans Mono"; font-size: 12px; visible: false; }
+    property <length> cw: probe.preferred-width / 10;
+    property <int> drag-break: -1;
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 6px;
+        // ---------------- Step 1 ----------------
+        if Dlg.tc-step == 1: VerticalLayout {
+            spacing: 6px; vertical-stretch: 1;
+            Text { text: Dlg.tc-guess; font-size: 12px; wrap: word-wrap; }
+            Text { text: "Choose the file type that best describes your data:"; font-size: 12px; font-weight: 600; }
+            HorizontalLayout { spacing: 8px;
+                Radio { text: "Delimited"; width: 120px; checked: !Dlg.tc-fixed; clicked => { Dlg.tc-fixed = false; Api.command("tc-update"); } }
+                Text { text: "- Characters such as commas or tabs separate each field."; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+            }
+            HorizontalLayout { spacing: 8px;
+                Radio { text: "Fixed width"; width: 120px; checked: Dlg.tc-fixed; clicked => { Dlg.tc-fixed = true; Api.command("tc-update"); } }
+                Text { text: "- Fields are aligned in columns with spaces between each field."; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+            }
+            Text { text: "Preview of selected data:"; font-size: 12px; font-weight: 600; }
+            Rectangle {
+                vertical-stretch: 1; border-width: 1px; border-color: Theme.border; background: #fafafa;
+                ListView {
+                    for l[i] in Dlg.tc-lines: HorizontalLayout {
+                        height: 17px; spacing: 6px; padding-left: 4px;
+                        Text { text: i + 1; font-size: 11px; color: Theme.muted; width: 24px; horizontal-alignment: right; }
+                        Text { text: l; font-family: "DejaVu Sans Mono"; font-size: 12px; }
+                    }
+                }
+            }
+        }
+        // ---------------- Step 2: delimited ----------------
+        if Dlg.tc-step == 2 && !Dlg.tc-fixed: VerticalLayout {
+            spacing: 6px; vertical-stretch: 1;
+            Text { text: "This screen lets you set the delimiters your data contains. You can see how your text is affected in the preview below."; font-size: 12px; wrap: word-wrap; }
+            Text { text: "Delimiters"; font-weight: 600; font-size: 12px; }
+            HorizontalLayout {
+                spacing: 10px; alignment: start;
+                CheckBox { text: "Tab"; checked <=> Dlg.tc-tab; toggled => { Api.command("tc-update"); } }
+                CheckBox { text: "Semicolon"; checked <=> Dlg.tc-semicolon; toggled => { Api.command("tc-update"); } }
+                CheckBox { text: "Comma"; checked <=> Dlg.tc-comma; toggled => { Api.command("tc-update"); } }
+                CheckBox { text: "Space"; checked <=> Dlg.tc-space; toggled => { Api.command("tc-update"); } }
+                CheckBox { text: "Other:"; checked <=> Dlg.tc-other; toggled => { Api.command("tc-update"); } }
+                LineEdit { width: 44px; text <=> Dlg.tc-other-char; edited => { Dlg.tc-other = Dlg.tc-other-char != ""; Api.command("tc-update"); } }
+            }
+            HorizontalLayout {
+                spacing: 10px; alignment: start;
+                CheckBox { text: "Treat consecutive delimiters as one"; checked <=> Dlg.tc-consecutive; toggled => { Api.command("tc-update"); } }
+                Text { text: "Text qualifier:"; vertical-alignment: center; font-size: 12px; }
+                ComboBox { width: 90px; model: ["\"", "'", "{none}"]; current-index <=> Dlg.tc-qualifier; selected => { Api.command("tc-update"); } }
+            }
+            Text { text: "Data preview"; font-weight: 600; font-size: 12px; }
+            TcTable { vertical-stretch: 1; cw: root.cw; clickable: false; }
+        }
+        // ---------------- Step 2: fixed width ----------------
+        if Dlg.tc-step == 2 && Dlg.tc-fixed: VerticalLayout {
+            spacing: 6px; vertical-stretch: 1;
+            Text { text: "Lines with arrows signify a column break.\n  To CREATE a break line, click at the desired position.\n  To DELETE a break line, double-click on the line.\n  To MOVE a break line, click and drag it."; font-size: 12px; }
+            Text { text: "Data preview"; font-weight: 600; font-size: 12px; }
+            Rectangle {
+                vertical-stretch: 1; border-width: 1px; border-color: Theme.border; background: #fafafa;
+                clip: true;
+                ruler := Rectangle {
+                    x: 6px; y: 0; height: 18px; width: parent.width - 12px;
+                    for k in 20: Rectangle {
+                        x: k * 10 * root.cw; width: 1px; height: 8px; y: 10px; background: #888;
+                        Text { x: 3px; y: -10px; text: k * 10; font-size: 9px; color: Theme.muted; }
+                    }
+                    for k in 200: Rectangle { x: k * root.cw; width: 1px; height: 3px; y: 15px; background: #bbb; }
+                }
+                Rectangle {
+                    x: 6px; y: 20px; width: parent.width - 12px; height: parent.height - 22px;
+                    VerticalLayout {
+                        spacing: 0; alignment: start;
+                        for l in Dlg.tc-lines: Text { text: l; font-family: "DejaVu Sans Mono"; font-size: 12px; height: 17px; }
+                    }
+                }
+                for b in Dlg.tc-breaks: Rectangle {
+                    x: 6px + b * root.cw; y: 4px; width: 1px; height: parent.height - 6px; background: #1a1a1a;
+                    Path { x: -4px; y: 0; width: 9px; height: 6px; commands: "M 0 0 L 9 0 L 4.5 6 Z"; fill: #1a1a1a; }
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.col-resize;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { Dlg.tc-ruler(Math.round((self.mouse-x - 6px) / root.cw), "press"); }
+                        if e.kind == PointerEventKind.up && e.button == PointerEventButton.left { Dlg.tc-ruler(Math.round((self.mouse-x - 6px) / root.cw), "release"); }
+                    }
+                    moved => { if self.pressed { Dlg.tc-ruler(Math.round((self.mouse-x - 6px) / root.cw), "drag"); } }
+                    double-clicked => { Dlg.tc-ruler(Math.round((self.mouse-x - 6px) / root.cw), "double"); }
+                }
+            }
+        }
+        // ---------------- Step 3 ----------------
+        if Dlg.tc-step == 3: VerticalLayout {
+            spacing: 6px; vertical-stretch: 1;
+            Text { text: "This screen lets you select each column and set the Data Format. Click a column in the preview to select it."; font-size: 12px; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 20px;
+                VerticalLayout {
+                    alignment: start; spacing: 0;
+                    Text { text: "Column data format"; font-weight: 600; font-size: 12px; }
+                    Radio { text: "General"; checked: Dlg.tc-col-fmt == 0; clicked => { Dlg.tc-col-fmt = 0; Api.command("tc-colfmt"); } }
+                    Radio { text: "Text"; checked: Dlg.tc-col-fmt == 1; clicked => { Dlg.tc-col-fmt = 1; Api.command("tc-colfmt"); } }
+                    HorizontalLayout { spacing: 8px;
+                        Radio { text: "Date:"; checked: Dlg.tc-col-fmt == 2; clicked => { Dlg.tc-col-fmt = 2; Api.command("tc-colfmt"); } }
+                        ComboBox { width: 80px; model: ["DMY", "MDY", "YMD", "MYD", "DYM", "YDM"]; current-index <=> Dlg.tc-date-order; selected => { Dlg.tc-col-fmt = 2; Api.command("tc-colfmt"); } }
+                    }
+                    Radio { text: "Do not import column (skip)"; checked: Dlg.tc-col-fmt == 3; clicked => { Dlg.tc-col-fmt = 3; Api.command("tc-colfmt"); } }
+                }
+                VerticalLayout {
+                    alignment: start; spacing: 6px;
+                    Text { text: "'General' converts numeric values to numbers, date values to dates, and all remaining values to text."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    HorizontalLayout { spacing: 8px; Text { text: "Destination:"; font-size: 12px; vertical-alignment: center; width: 80px; } LineEdit { text <=> Dlg.tc-dest; } }
+                    HorizontalLayout { alignment: start; Button { text: Dlg.tc-adv ? "Hide Advanced" : "Advanced…"; clicked => { Dlg.tc-adv = !Dlg.tc-adv; } } }
+                }
+            }
+            if Dlg.tc-adv: HorizontalLayout {
+                spacing: 10px; alignment: start;
+                Text { text: "Decimal separator:"; font-size: 12px; vertical-alignment: center; }
+                LineEdit { width: 40px; text <=> Dlg.tc-dec; edited => { Api.command("tc-update"); } }
+                Text { text: "Thousands separator:"; font-size: 12px; vertical-alignment: center; }
+                LineEdit { width: 40px; text <=> Dlg.tc-thou; edited => { Api.command("tc-update"); } }
+                CheckBox { text: "Trailing minus for negative numbers"; checked <=> Dlg.tc-trailing; }
+            }
+            Text { text: "Data preview"; font-weight: 600; font-size: 12px; }
+            TcTable { vertical-stretch: 1; cw: root.cw; clickable: true; }
+        }
+        HorizontalLayout {
+            alignment: end; spacing: 8px; padding-top: 6px; padding-bottom: 12px;
+            Button { text: "Cancel"; clicked => { Api.command("dialog-cancel"); } }
+            Button { text: "< Back"; enabled: Dlg.tc-step > 1; clicked => { Api.command("tc-back"); } }
+            Button { text: "Next >"; enabled: Dlg.tc-step < 3; clicked => { Api.command("tc-next"); } }
+            Button { text: "Finish"; primary: true; clicked => { Api.command("tc-ok"); } }
+        }
+    }
+}
+
+export component SheetListDialog inherits DialogFrame {
+    title: Dlg.sheets-title;
+    panel-width: 340px; panel-height: 420px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        Text { text: Dlg.sheets-title == "Unhide" ? "Unhide sheet:" : "Activate:"; font-size: 12px; }
+        Rectangle {
+            vertical-stretch: 1; border-width: 1px; border-color: Theme.border;
+            ListView {
+                for n[i] in Dlg.sheets-items: Rectangle {
+                    height: 24px;
+                    background: Dlg.sheets-sel == i ? Theme.brand-light : sta.has-hover ? Theme.hover : transparent;
+                    Text { x: 8px; text: n; font-size: 12px; vertical-alignment: center; }
+                    sta := TouchArea { clicked => { Dlg.sheets-sel = i; } double-clicked => { Dlg.sheets-sel = i; Api.command("sheets-ok"); } }
+                }
+            }
+        }
+        Buttons { ok-cmd: "sheets-ok"; }
+    }
+}
+
+export component PasteSpecialDialog inherits DialogFrame {
+    title: "Paste Special";
+    panel-width: 440px; panel-height: 380px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 4px;
+        HorizontalLayout {
+            spacing: 20px;
+            VerticalLayout {
+                alignment: start; spacing: 0;
+                Text { text: "Paste"; font-weight: 600; font-size: 12px; }
+                for s[i] in ["All", "Formulas", "Values", "Formats", "Values and number formats", "All except borders", "Column widths", "Values as negative"]: Radio { text: s; checked: Dlg.ps-what == i; clicked => { Dlg.ps-what = i; } }
+            }
+            VerticalLayout {
+                alignment: start; spacing: 0;
+                Text { text: "Operation"; font-weight: 600; font-size: 12px; }
+                for s[i] in ["None", "Add", "Subtract", "Multiply", "Divide"]: Radio { text: s; checked: Dlg.ps-op == i; clicked => { Dlg.ps-op = i; } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 20px; alignment: start; padding-top: 8px;
+            CheckBox { text: "Skip blanks"; checked <=> Dlg.ps-skip; }
+            CheckBox { text: "Transpose"; checked <=> Dlg.ps-transpose; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Buttons { ok-cmd: "ps-ok"; }
+    }
+}
+
+export component CondFormatDialog inherits DialogFrame {
+    title: "New Formatting Rule";
+    panel-width: 560px; panel-height: 400px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        Field { label: "Rule type:"; ComboBox {
+            model: ["Cell value", "Text that contains", "Text that begins with", "Text that ends with", "Duplicate values", "Unique values", "Top N items", "Bottom N items", "Top N %", "Bottom N %", "Above average", "Below average", "Blanks", "No blanks", "Errors", "Use a formula to determine which cells to format", "2-colour scale", "3-colour scale", "Data bar"];
+            current-index <=> Dlg.cf-type;
+        } }
+        if Dlg.cf-type == 0: Field { label: "Cell value is:"; ComboBox { model: ["between", "not between", "equal to", "not equal to", "greater than", "less than", "greater than or equal to", "less than or equal to"]; current-index <=> Dlg.cf-op; } }
+        if Dlg.cf-type <= 3 || (Dlg.cf-type >= 6 && Dlg.cf-type <= 9) || Dlg.cf-type == 15: Field {
+            label: Dlg.cf-type == 15 ? "Formula:" : (Dlg.cf-type >= 6 ? "N:" : "Value:");
+            LineEdit { text <=> Dlg.cf-v1; placeholder-text: Dlg.cf-type == 15 ? "=$B2>100" : "value or =formula"; }
+        }
+        if Dlg.cf-type == 0 && Dlg.cf-op <= 1: Field { label: "and:"; LineEdit { text <=> Dlg.cf-v2; } }
+        if Dlg.cf-type < 16: Field { label: "Format with:"; ComboBox { model: ["Light red fill with dark red text", "Yellow fill with dark yellow text", "Green fill with dark green text", "Light red fill", "Red text", "Bold text", "Custom fill colour"]; current-index <=> Dlg.cf-preset; } }
+        if Dlg.cf-type < 16 && Dlg.cf-preset == 6: HorizontalLayout { spacing: 10px; Rectangle { width: 40px; height: 20px; background: Dlg.cf-custom; border-width: 1px; border-color: #999; } Swatches { picked(c) => { Dlg.cf-custom = c; } } }
+        if Dlg.cf-type >= 16: HorizontalLayout {
+            spacing: 12px; alignment: start;
+            Text { text: Dlg.cf-type == 18 ? "Bar colour:" : "Minimum / Midpoint / Maximum:"; font-size: 12px; vertical-alignment: center; }
+            Rectangle { width: 30px; height: 20px; background: Dlg.cf-c1; border-width: 1px; border-color: #999; TouchArea { clicked => { Api.open-palette("cf-c1", self.absolute-position.x, self.absolute-position.y + 20px); } } }
+            if Dlg.cf-type == 17: Rectangle { width: 30px; height: 20px; background: Dlg.cf-c2; border-width: 1px; border-color: #999; TouchArea { clicked => { Api.open-palette("cf-c2", self.absolute-position.x, self.absolute-position.y + 20px); } } }
+            if Dlg.cf-type != 18: Rectangle { width: 30px; height: 20px; background: Dlg.cf-c3; border-width: 1px; border-color: #999; TouchArea { clicked => { Api.open-palette("cf-c3", self.absolute-position.x, self.absolute-position.y + 20px); } } }
+        }
+        Field { label: "Applies to:"; LineEdit { text <=> Dlg.cf-range; } }
+        CheckBox { text: "Stop if true"; checked <=> Dlg.cf-stop; }
+        Rectangle { vertical-stretch: 1; }
+        Buttons { ok-cmd: "cf-ok"; }
+    }
+}
+
+export component CondManageDialog inherits DialogFrame {
+    title: "Conditional Formatting Rules Manager";
+    panel-width: 560px; panel-height: 360px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        HorizontalLayout { spacing: 8px; alignment: start;
+            Button { text: "New Rule..."; clicked => { Api.command("cf-new"); } }
+            Button { text: "Delete Rule"; enabled: Dlg.cf-sel >= 0; clicked => { Api.command("cf-delete"); } }
+        }
+        Rectangle {
+            vertical-stretch: 1; border-width: 1px; border-color: Theme.border;
+            ListView {
+                for r[i] in Dlg.cf-rules: Rectangle {
+                    height: 26px;
+                    background: Dlg.cf-sel == i ? Theme.brand-light : ta.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout { padding-left: 8px; spacing: 12px;
+                        Text { text: r.text; vertical-alignment: center; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: r.range; vertical-alignment: center; font-size: 12px; color: Theme.muted; width: 140px; }
+                    }
+                    ta := TouchArea { clicked => { Dlg.cf-sel = i; } }
+                }
+            }
+        }
+        Buttons { ok-text: "Close"; ok-cmd: "dialog-cancel"; cancel: false; }
+    }
+}
+
+export component FindDialog inherits DialogFrame {
+    title: "Find and Replace";
+    panel-width: 480px; panel-height: Dlg.find-replace-mode ? 300px : 260px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        HorizontalLayout { spacing: 4px; alignment: start;
+            Button { text: "Find"; primary: !Dlg.find-replace-mode; clicked => { Dlg.find-replace-mode = false; } }
+            Button { text: "Replace"; primary: Dlg.find-replace-mode; clicked => { Dlg.find-replace-mode = true; } }
+        }
+        Field { label: "Find what:"; fe := LineEdit { text <=> Dlg.find-text; accepted => { Api.command("find-next"); } } }
+        if Dlg.find-replace-mode: Field { label: "Replace with:"; LineEdit { text <=> Dlg.replace-text; } }
+        HorizontalLayout { spacing: 14px; alignment: start;
+            CheckBox { text: "Match case"; checked <=> Dlg.find-case; }
+            CheckBox { text: "Match entire cell contents"; checked <=> Dlg.find-whole; }
+            CheckBox { text: "Look in formulas"; checked <=> Dlg.find-formulas; }
+        }
+        Text { text: Dlg.find-status; font-size: 11.5px; color: Theme.muted; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end; spacing: 8px; padding-bottom: 12px;
+            if Dlg.find-replace-mode: Button { text: "Replace All"; clicked => { Api.command("replace-all"); } }
+            if Dlg.find-replace-mode: Button { text: "Replace"; clicked => { Api.command("replace-one"); } }
+            Button { text: "Find Next"; primary: true; clicked => { Api.command("find-next"); } }
+            Button { text: "Close"; clicked => { Api.command("dialog-cancel"); } }
+        }
+    }
+}
+
+export component GoToDialog inherits DialogFrame {
+    title: "Go To";
+    panel-width: 360px; panel-height: 170px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        Field { label: "Reference:"; label-width: 80px; LineEdit { text <=> Dlg.goto-text; placeholder-text: "e.g. B12, Sheet2!A1, C5:F20"; accepted => { Api.command("goto-ok"); } } }
+        Rectangle { vertical-stretch: 1; }
+        Buttons { ok-cmd: "goto-ok"; }
+    }
+}
+
+export component InsertDeleteDialog inherits DialogFrame {
+    in property <bool> deleting;
+    title: deleting ? "Delete" : "Insert";
+    panel-width: 280px; panel-height: 250px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 2px;
+        Radio { text: root.deleting ? "Shift cells left" : "Shift cells right"; checked: Dlg.ins-mode == 0; clicked => { Dlg.ins-mode = 0; } }
+        Radio { text: root.deleting ? "Shift cells up" : "Shift cells down"; checked: Dlg.ins-mode == 1; clicked => { Dlg.ins-mode = 1; } }
+        Radio { text: "Entire row"; checked: Dlg.ins-mode == 2; clicked => { Dlg.ins-mode = 2; } }
+        Radio { text: "Entire column"; checked: Dlg.ins-mode == 3; clicked => { Dlg.ins-mode = 3; } }
+        Rectangle { vertical-stretch: 1; }
+        Buttons { ok-cmd: root.deleting ? "delete-ok" : "insert-ok"; }
+    }
+}
+
+export component MessageDialog inherits DialogFrame {
+    title: Dlg.msg-title;
+    panel-width: 440px; panel-height: 200px;
+    close => { Api.command(Dlg.msg-buttons >= 2 ? "msg-cancel" : "msg-ok"); }
+    VerticalLayout {
+        padding-left: 16px; padding-right: 16px; spacing: 8px;
+        Text { text: Dlg.msg-text; wrap: word-wrap; font-size: 12.5px; vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end; spacing: 8px; padding-bottom: 12px;
+            if Dlg.msg-buttons == 3: Button { text: "Save"; primary: true; clicked => { Api.command("msg-save"); } }
+            if Dlg.msg-buttons == 3: Button { text: "Don't Save"; clicked => { Api.command("msg-nosave"); } }
+            if Dlg.msg-buttons == 3: Button { text: "Cancel"; clicked => { Api.command("msg-cancel"); } }
+            if Dlg.msg-buttons == 1 || Dlg.msg-buttons == 2: Button { text: "OK"; primary: true; clicked => { Api.command("msg-ok"); } }
+            if Dlg.msg-buttons == 2: Button { text: "Cancel"; clicked => { Api.command("msg-cancel"); } }
+        }
+    }
+}
+
+export component InputDialog inherits DialogFrame {
+    title: Dlg.input-title;
+    panel-width: 360px; panel-height: Dlg.input-choices.length > 0 ? 200px : 170px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 6px;
+        if Dlg.input-choices.length == 0: Field { label: Dlg.input-label; label-width: 110px; LineEdit { text <=> Dlg.input-text; accepted => { Api.command("input-ok"); } } }
+        for c[i] in Dlg.input-choices: Radio { text: c; checked: Dlg.input-choice == i; clicked => { Dlg.input-choice = i; } }
+        Rectangle { vertical-stretch: 1; }
+        Buttons { ok-cmd: "input-ok"; }
+    }
+}
+
+export component FunctionDialog inherits DialogFrame {
+    title: "Insert Function";
+    panel-width: 460px; panel-height: 420px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        LineEdit { placeholder-text: "Search for a function"; text <=> Dlg.fn-search; edited(t) => { Dlg.fn-search-changed(t); } }
+        Rectangle {
+            vertical-stretch: 1;
+            border-width: 1px; border-color: Theme.border;
+            ListView {
+                for f[i] in Dlg.fn-list: Rectangle {
+                    height: 22px;
+                    background: Dlg.fn-sel == i ? Theme.brand-light : fta.has-hover ? Theme.hover : transparent;
+                    Text { x: 8px; text: f; font-size: 12px; vertical-alignment: center; }
+                    fta := TouchArea { clicked => { Dlg.fn-sel = i; } double-clicked => { Dlg.fn-sel = i; Api.command("fn-ok"); } }
+                }
+            }
+        }
+        Buttons { ok-cmd: "fn-ok"; }
+    }
+}

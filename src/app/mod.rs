@@ -1,0 +1,679 @@
+//! Application controller: owns the workbook, view state, undo stack and drives the Slint UI.
+
+pub mod commands;
+pub mod dialogs;
+pub mod keys;
+pub mod render;
+
+use crate::{AppWindow, Dlg, State};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::rc::Rc;
+use tabula::address::{MAX_COLS, MAX_ROWS, Range};
+use tabula::ops::Clip;
+use tabula::workbook::Workbook;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EditMode {
+    Enter,
+    Edit,
+}
+
+#[derive(Clone, Debug)]
+pub struct Edit {
+    pub sheet: usize,
+    pub r: u32,
+    pub c: u32,
+    pub mode: EditMode,
+    pub in_bar: bool,
+    /// Formula point-mode: byte span of the reference being pointed and its cell anchor/end.
+    pub point: Option<(usize, usize, (u32, u32), (u32, u32))>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Drag {
+    None,
+    Cells,
+    Point,
+    /// dragging the selection border: grabbed cell, original selection
+    Move { grab: (u32, u32), src: Range },
+    /// dragging the fill handle
+    Fill { src: Range },
+    ColSel(u32),
+    RowSel(u32),
+    ColResize { col: u32, start: f32, orig: f32 },
+    RowResize { row: u32, start: f32, orig: f32 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pending {
+    Close,
+    Exit,
+    Open(Option<std::path::PathBuf>),
+}
+
+#[derive(Default, Clone)]
+pub struct Layout {
+    /// (col, x, w) for visible columns, in cells-area coordinates
+    pub cols: Vec<(u32, f32, f32)>,
+    pub rows: Vec<(u32, f32, f32)>,
+    pub frozen_w: f32,
+    pub frozen_h: f32,
+    pub freeze_cols: u32,
+    pub freeze_rows: u32,
+}
+
+impl Layout {
+    pub fn col_at(&self, x: f32) -> Option<u32> {
+        let frozen = x < self.frozen_w;
+        self.cols
+            .iter()
+            .find(|(c, cx, w)| (*c < self.freeze_cols) == frozen && x >= *cx && x < cx + w)
+            .map(|c| c.0)
+            .or_else(|| if x < 0.0 { self.cols.first().map(|c| c.0) } else { self.cols.last().map(|c| c.0) })
+    }
+    pub fn row_at(&self, y: f32) -> Option<u32> {
+        let frozen = y < self.frozen_h;
+        self.rows
+            .iter()
+            .find(|(r, ry, h)| (*r < self.freeze_rows) == frozen && y >= *ry && y < ry + h)
+            .map(|r| r.0)
+            .or_else(|| if y < 0.0 { self.rows.first().map(|r| r.0) } else { self.rows.last().map(|r| r.0) })
+    }
+    pub fn col_pos(&self, c: u32) -> Option<(f32, f32)> {
+        self.cols.iter().find(|x| x.0 == c).map(|x| (x.1, x.2))
+    }
+    pub fn row_pos(&self, r: u32) -> Option<(f32, f32)> {
+        self.rows.iter().find(|x| x.0 == r).map(|x| (x.1, x.2))
+    }
+}
+
+pub struct App {
+    pub wb: Workbook,
+    pub ui: slint::Weak<AppWindow>,
+    pub undo: Vec<Workbook>,
+    pub redo: Vec<Workbook>,
+    pub clip: Option<Clip>,
+    pub marquee: bool,
+    pub sys_clip: Option<arboard::Clipboard>,
+    pub edit: Option<Edit>,
+    pub view_w: f32,
+    pub view_h: f32,
+    pub layout: Layout,
+    pub drag: Drag,
+    pub status: String,
+    pub keytip: Option<String>,
+    pub alt_down_clean: bool,
+    pub show_formulas: bool,
+    pub painter: Option<Clip>,
+    pub last_border: String,
+    pub last_fill: Option<u32>,
+    pub last_font_color: u32,
+    pub last_action: Option<String>,
+    pub pending: Option<Pending>,
+    pub recent: Vec<String>,
+    pub tab_first: usize,
+    pub show_outline: bool,
+    // dialog scratch state
+    pub filter_col: u32,
+    pub filter_items: Vec<(String, String, bool)>,
+    pub sort_region: Range,
+    pub sort_levels: Vec<(u32, bool)>,
+    pub dd_region: Range,
+    pub dd_checked: Vec<bool>,
+    pub input_purpose: String,
+    pub tab_menu_index: usize,
+    pub fn_all: Vec<String>,
+    pub ps_after: Option<String>,
+    pub ghost: Option<Range>,
+    pub sel_box: Option<(f32, f32, f32, f32)>,
+    pub handle_at: Option<(f32, f32)>,
+    pub confirm: Option<String>,
+    pub pending_move: Option<(Range, Range, bool)>,
+    pub tc_pending: Option<(Range, tabula::ops::TcOptions, (u32, u32))>,
+    pub wheel_acc: (f32, f32),
+    // models (kept to update in place)
+    pub models: Models,
+    // text to columns wizard state
+    pub tc: TcState,
+    pub sheet_list: Vec<usize>,
+    pub last_active: Option<usize>,
+}
+
+#[derive(Default, Clone)]
+pub struct TcState {
+    pub step: i32,
+    pub breaks: Vec<usize>,
+    pub formats: Vec<tabula::ops::ColFmt>,
+    pub sel_col: usize,
+    pub dragging: Option<usize>,
+}
+
+pub struct Models {
+    pub cells: [Rc<VecModel<crate::CellVM>>; 4],
+    pub vl: [Rc<VecModel<crate::LineVM>>; 4],
+    pub hl: [Rc<VecModel<crate::LineVM>>; 4],
+    pub colh_f: Rc<VecModel<crate::HeaderVM>>,
+    pub colh_s: Rc<VecModel<crate::HeaderVM>>,
+    pub rowh_f: Rc<VecModel<crate::HeaderVM>>,
+    pub rowh_s: Rc<VecModel<crate::HeaderVM>>,
+}
+
+
+impl App {
+    pub fn new(ui: &AppWindow, wb: Workbook) -> Self {
+        let models = Models {
+            cells: std::array::from_fn(|_| Rc::new(VecModel::default())),
+            vl: std::array::from_fn(|_| Rc::new(VecModel::default())),
+            hl: std::array::from_fn(|_| Rc::new(VecModel::default())),
+            colh_f: Rc::new(VecModel::default()),
+            colh_s: Rc::new(VecModel::default()),
+            rowh_f: Rc::new(VecModel::default()),
+            rowh_s: Rc::new(VecModel::default()),
+        };
+        {
+            let st = ui.global::<State>();
+            st.set_cells0(ModelRc::from(models.cells[0].clone()));
+            st.set_cells1(ModelRc::from(models.cells[1].clone()));
+            st.set_cells2(ModelRc::from(models.cells[2].clone()));
+            st.set_cells3(ModelRc::from(models.cells[3].clone()));
+            st.set_col_headers_f(ModelRc::from(models.colh_f.clone()));
+            st.set_col_headers(ModelRc::from(models.colh_s.clone()));
+            st.set_row_headers_f(ModelRc::from(models.rowh_f.clone()));
+            st.set_row_headers(ModelRc::from(models.rowh_s.clone()));
+        }
+        let mut fn_all: Vec<String> = tabula::formula::functions::FUNCTION_NAMES.iter().map(|s| s.to_string()).collect();
+        fn_all.sort();
+        App {
+            wb,
+            ui: ui.as_weak(),
+            undo: vec![],
+            redo: vec![],
+            clip: None,
+            marquee: false,
+            sys_clip: arboard::Clipboard::new().ok(),
+            edit: None,
+            view_w: 800.0,
+            view_h: 600.0,
+            layout: Layout::default(),
+            drag: Drag::None,
+            status: String::new(),
+            keytip: None,
+            alt_down_clean: false,
+            show_formulas: false,
+            painter: None,
+            last_border: "bottom".into(),
+            last_fill: Some(0xFFFF00),
+            last_font_color: 0xC00000,
+            last_action: None,
+            pending: None,
+            recent: load_recent(),
+            tab_first: 0,
+            show_outline: true,
+            filter_col: 0,
+            filter_items: vec![],
+            sort_region: Range::cell(0, 0),
+            sort_levels: vec![],
+            dd_region: Range::cell(0, 0),
+            dd_checked: vec![],
+            input_purpose: String::new(),
+            tab_menu_index: 0,
+            fn_all,
+            ps_after: None,
+            ghost: None,
+            sel_box: None,
+            handle_at: None,
+            confirm: None,
+            pending_move: None,
+            tc_pending: None,
+            wheel_acc: (0.0, 0.0),
+            models,
+            tc: TcState::default(),
+            sheet_list: vec![],
+            last_active: None,
+        }
+    }
+
+    pub fn ui(&self) -> AppWindow {
+        self.ui.upgrade().expect("window")
+    }
+
+    pub fn sheet_idx(&self) -> usize {
+        self.wb.active
+    }
+
+    pub fn sel(&self) -> Range {
+        let sh = self.wb.sheet();
+        Range::new(sh.sel_anchor.0, sh.sel_anchor.1, sh.sel_end.0, sh.sel_end.1)
+    }
+
+    pub fn cursor(&self) -> (u32, u32) {
+        self.wb.sheet().cursor
+    }
+
+    /// Record an undo point before a mutation.
+    pub fn checkpoint(&mut self) {
+        let snap = self.wb.clone();
+        self.undo.push(snap);
+        let cells: usize = self.wb.sheets.iter().map(|s| s.cells.len()).sum();
+        let limit = if cells > 500_000 { 5 } else if cells > 100_000 { 20 } else { 100 };
+        while self.undo.len() > limit {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.wb.dirty = true;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            let cur = std::mem::replace(&mut self.wb, prev);
+            let (path, active) = (cur.path.clone(), cur.active);
+            self.redo.push(cur);
+            self.wb.path = path;
+            self.wb.active = active.min(self.wb.sheets.len() - 1);
+            self.wb.dirty = true;
+            self.status = "Undo".into();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            let cur = std::mem::replace(&mut self.wb, next);
+            let path = cur.path.clone();
+            self.undo.push(cur);
+            self.wb.path = path;
+            self.wb.active = self.wb.active.min(self.wb.sheets.len() - 1);
+            self.wb.dirty = true;
+            self.status = "Redo".into();
+        }
+    }
+
+    pub fn set_selection(&mut self, anchor: (u32, u32), end: (u32, u32), cursor: (u32, u32)) {
+        let sh = self.wb.sheet_mut();
+        sh.sel_anchor = anchor;
+        sh.sel_end = end;
+        sh.cursor = cursor;
+    }
+
+    pub fn select_cell(&mut self, r: u32, c: u32) {
+        let (r, c) = (r.min(MAX_ROWS - 1), c.min(MAX_COLS - 1));
+        // expand to merge
+        if let Some(m) = self.wb.sheet().merge_at(r, c) {
+            self.set_selection((m.r1, m.c1), (m.r2, m.c2), (m.r1, m.c1));
+        } else {
+            self.set_selection((r, c), (r, c), (r, c));
+        }
+        self.ensure_visible(r, c);
+    }
+
+    /// Scroll so (r,c) is visible.
+    pub fn ensure_visible(&mut self, r: u32, c: u32) {
+        let (vw, vh) = (self.view_w, self.view_h);
+        let zoom = self.wb.sheet().zoom;
+        let sh = self.wb.sheet_mut();
+        if r >= sh.freeze_rows {
+            if r <= sh.top_row.max(sh.freeze_rows) {
+                sh.top_row = r.max(sh.freeze_rows);
+                sh.off_y = 0.0;
+            } else {
+                // compute bottom-most visible row
+                let mut y: f32 = (0..sh.freeze_rows).map(|x| sh.row_height(x) * zoom).sum::<f32>() - sh.off_y;
+                let mut rr = sh.top_row.max(sh.freeze_rows);
+                let mut last_full = rr;
+                while rr < MAX_ROWS && y < vh {
+                    let h = sh.row_height(rr) * zoom;
+                    if y + h <= vh {
+                        last_full = rr;
+                    }
+                    y += h;
+                    rr += 1;
+                }
+                if r > last_full {
+                    // scroll down so r is the last fully visible row
+                    let mut acc: f32 = (0..sh.freeze_rows).map(|x| sh.row_height(x) * zoom).sum();
+                    let mut top = r;
+                    acc += sh.row_height(r) * zoom;
+                    while top > sh.freeze_rows {
+                        let h = sh.row_height(top - 1) * zoom;
+                        if acc + h > vh {
+                            break;
+                        }
+                        acc += h;
+                        top -= 1;
+                    }
+                    sh.top_row = top;
+                    sh.off_y = 0.0;
+                }
+            }
+        }
+        if c >= sh.freeze_cols {
+            if c <= sh.left_col.max(sh.freeze_cols) {
+                sh.left_col = c.max(sh.freeze_cols);
+                sh.off_x = 0.0;
+            } else {
+                let mut x: f32 = (0..sh.freeze_cols).map(|x| sh.col_width(x) * zoom).sum::<f32>() - sh.off_x;
+                let mut cc = sh.left_col.max(sh.freeze_cols);
+                let mut last_full = cc;
+                while cc < MAX_COLS && x < vw {
+                    let w = sh.col_width(cc) * zoom;
+                    if x + w <= vw {
+                        last_full = cc;
+                    }
+                    x += w;
+                    cc += 1;
+                }
+                if c > last_full {
+                    let mut acc: f32 = (0..sh.freeze_cols).map(|x| sh.col_width(x) * zoom).sum();
+                    let mut left = c;
+                    acc += sh.col_width(c) * zoom;
+                    while left > sh.freeze_cols {
+                        let w = sh.col_width(left - 1) * zoom;
+                        if acc + w > vw {
+                            break;
+                        }
+                        acc += w;
+                        left -= 1;
+                    }
+                    sh.left_col = left;
+                    sh.off_x = 0.0;
+                }
+            }
+        }
+    }
+
+    pub fn file_title(&self) -> String {
+        let name = self.wb.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Book1".into());
+        if self.wb.dirty { format!("{} •", name) } else { name }
+    }
+
+    /// Push everything to the UI.
+    pub fn refresh(&mut self) {
+        self.render_grid();
+        self.render_chrome();
+    }
+
+    /// Scroll the sheet-tab strip so the active sheet's tab is visible.
+    pub fn ensure_tab_visible(&mut self) {
+        let vis = self.visible_sheets();
+        let Some(p) = vis.iter().position(|i| *i == self.wb.active) else { return };
+        let tw = self.ui().global::<State>().get_tabs_w();
+        let strip = if tw < 0.0 { (self.view_w + 60.0) * 0.6 - 74.0 } else { tw };
+        let cap = ((strip - 30.0) / 84.0).floor().max(1.0) as usize;
+        if p < self.tab_first {
+            self.tab_first = p;
+        } else if p >= self.tab_first + cap {
+            self.tab_first = p + 1 - cap;
+        }
+    }
+
+    pub fn render_chrome(&mut self) {
+        if self.last_active != Some(self.wb.active) {
+            self.last_active = Some(self.wb.active);
+            self.ensure_tab_visible();
+        }
+        let ui = self.ui();
+        let st = ui.global::<State>();
+        let si = self.wb.active;
+        let sh = self.wb.sheet();
+        // tabs
+        let tabs: Vec<crate::TabVM> = self
+            .visible_sheets()
+            .into_iter()
+            .skip(self.tab_first)
+            .map(|i| {
+                let s = &self.wb.sheets[i];
+                crate::TabVM { name: s.name.clone().into(), active: i == si, color: rgb(s.tab_color.unwrap_or(0)), has_color: s.tab_color.is_some(), index: i as i32 }
+            })
+            .collect();
+        st.set_tabs(ModelRc::new(VecModel::from(tabs)));
+        st.set_title(self.file_title().into());
+        st.set_can_undo(!self.undo.is_empty());
+        st.set_can_redo(!self.redo.is_empty());
+        // name box & formula bar
+        let (cr, cc) = sh.cursor;
+        let sel = self.sel();
+        let name = if self.drag == Drag::Cells && (sel.rows() > 1 || sel.cols() > 1) {
+            format!("{}R x {}C", sel.rows(), sel.cols())
+        } else {
+            tabula::address::CellRef::new(cr, cc).to_a1()
+        };
+        st.set_name_box(name.into());
+        if self.edit.is_none() {
+            let mut input = self.wb.input_text(si, cr, cc);
+            if input.is_empty() && sh.is_spill_target(cr, cc) {
+                input = self.spill_anchor_formula(cr, cc).unwrap_or_default();
+            }
+            st.set_edit_text(input.clone().into());
+            st.set_formula_text(input.into());
+            st.set_editing(false);
+        }
+        // ribbon state from active cell style
+        let style = self.wb.style(sh.style_id(cr, cc)).clone();
+        st.set_font_name(style.font_name.clone().into());
+        st.set_font_size(fmt_pt(style.font_size).into());
+        st.set_is_bold(style.bold);
+        st.set_is_italic(style.italic);
+        st.set_is_underline(style.underline != tabula::workbook::Underline::None);
+        st.set_is_strike(style.strike);
+        use tabula::workbook::{HAlign, VAlign};
+        st.set_h_align(match style.h_align {
+            HAlign::Left => 1,
+            HAlign::Center | HAlign::CenterAcross => 2,
+            HAlign::Right => 3,
+            _ => 0,
+        });
+        st.set_v_align(match style.v_align {
+            VAlign::Top => 0,
+            VAlign::Center => 1,
+            VAlign::Bottom => 2,
+        });
+        st.set_is_wrap(style.wrap);
+        st.set_is_merged(sh.merge_at(cr, cc).is_some());
+        st.set_numfmt_name(numfmt_name(&style.num_fmt).into());
+        st.set_filter_on(sh.autofilter.is_some());
+        st.set_show_formulas(self.show_formulas);
+        st.set_show_gridlines(sh.show_gridlines);
+        st.set_painter_on(self.painter.is_some());
+        st.set_last_fill(rgb(self.last_fill.unwrap_or(0xFFFFFF)));
+        st.set_last_font_color(rgb(self.last_font_color));
+        st.set_zoom((sh.zoom * 100.0).round() as i32);
+        // status
+        let mode = match &self.edit {
+            Some(e) if e.point.is_some() => "Point",
+            Some(e) if e.mode == EditMode::Edit => "Edit",
+            Some(_) => "Enter",
+            None => "Ready",
+        };
+        st.set_mode(mode.into());
+        let mut status = self.status.clone();
+        if self.wb.circular && status.is_empty() {
+            status = "Circular References".into();
+        }
+        if self.marquee && status.is_empty() {
+            status = "Select destination and press ENTER or choose Paste".into();
+        }
+        st.set_status(status.into());
+        st.set_stats(self.selection_stats().into());
+        st.set_keytips(self.keytip.as_ref().map(|k| format!("Key Tips: {}", if k.is_empty() { "F File · H Home · M Formulas · A Data · W View · E Edit (legacy)".to_string() } else { format!("Alt, {}", k.split("").filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ")) })).unwrap_or_default().into());
+        let recent: Vec<SharedString> = self.recent.iter().map(|s| s.as_str().into()).collect();
+        st.set_recent(ModelRc::new(VecModel::from(recent)));
+    }
+
+    pub fn spill_anchor_formula(&self, r: u32, c: u32) -> Option<String> {
+        let sh = self.wb.sheet();
+        // search up/left for the anchor whose spill covers (r,c)
+        for ((ar, ac), cell) in sh.cells.range(..=(r, c)).rev().take(5000) {
+            if *ar > r || *ac > c {
+                continue;
+            }
+            if let Some(f) = &cell.formula {
+                let _ = f;
+                // anchor if every cell between is spill
+                let covers = (*ar..=r).all(|rr| (*ac..=c).all(|cc| (rr == *ar && cc == *ac) || sh.spill.contains_key(&(rr, cc))));
+                if covers {
+                    return Some(format!("={}", cell.formula.as_ref().unwrap()));
+                }
+            }
+        }
+        None
+    }
+
+    fn selection_stats(&self) -> String {
+        let sel = self.sel();
+        if sel.rows() == 1 && sel.cols() == 1 {
+            return String::new();
+        }
+        let sh = self.wb.sheet();
+        let mut sum = 0.0;
+        let mut n_num = 0;
+        let mut count = 0;
+        let keys = tabula::ops::cells_in(sh, sel);
+        for (r, c) in keys {
+            if sh.row_hidden(r) {
+                continue;
+            }
+            if let Some(v) = sh.value_ref(r, c) {
+                if !v.is_empty() {
+                    count += 1;
+                }
+                if let tabula::value::Value::Number(n) = v {
+                    sum += n;
+                    n_num += 1;
+                }
+            }
+        }
+        for ((r, c), v) in sh.spill.iter() {
+            if sel.contains(*r, *c) && sh.get(*r, *c).is_none() {
+                count += 1;
+                if let tabula::value::Value::Number(n) = v {
+                    sum += n;
+                    n_num += 1;
+                }
+            }
+        }
+        if count == 0 {
+            return String::new();
+        }
+        let fmt = &self.wb.style(sh.style_id(sh.cursor.0, sh.cursor.1)).num_fmt;
+        let f = |x: f64| {
+            let s = tabula::numfmt::format_number(x, if fmt.eq_ignore_ascii_case("general") { "General" } else { fmt }).text;
+            s.trim().to_string()
+        };
+        if n_num > 0 {
+            format!("Average: {}    Count: {}    Sum: {}", f(sum / n_num as f64), count, f(sum))
+        } else {
+            format!("Count: {}", count)
+        }
+    }
+
+    pub fn set_dialog(&self, name: &str) {
+        self.ui().global::<State>().set_dialog(name.into());
+    }
+
+    pub fn message(&mut self, title: &str, text: &str) {
+        let ui = self.ui();
+        let d = ui.global::<Dlg>();
+        d.set_msg_title(title.into());
+        d.set_msg_text(text.into());
+        d.set_msg_buttons(1);
+        self.set_dialog("message");
+    }
+
+    pub fn add_recent(&mut self, p: &std::path::Path) {
+        let s = p.to_string_lossy().to_string();
+        self.recent.retain(|x| *x != s);
+        self.recent.insert(0, s);
+        self.recent.truncate(12);
+        save_recent(&self.recent);
+    }
+
+    pub fn visible_sheets(&self) -> Vec<usize> {
+        (0..self.wb.sheets.len()).filter(|i| !self.wb.sheets[*i].hidden).collect()
+    }
+
+    /// Make sure the active sheet is visible (e.g. after hiding it or opening a file).
+    pub fn fix_active_visible(&mut self) {
+        if self.wb.sheets[self.wb.active].hidden {
+            if let Some(i) = self.visible_sheets().into_iter().find(|i| *i >= self.wb.active).or_else(|| self.visible_sheets().last().copied()) {
+                self.wb.active = i;
+            } else {
+                self.wb.sheets[self.wb.active].hidden = false;
+            }
+        }
+        let vis = self.visible_sheets();
+        self.tab_first = self.tab_first.min(vis.len().saturating_sub(1));
+    }
+
+    pub fn focus_grid(&self) {
+        let __ui = self.ui();
+        let st = __ui.global::<State>();
+        st.set_grid_focus_serial(st.get_grid_focus_serial() + 1);
+    }
+
+
+}
+
+pub fn rgb(c: u32) -> slint::Color {
+    slint::Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+pub fn from_color(c: slint::Color) -> u32 {
+    ((c.red() as u32) << 16) | ((c.green() as u32) << 8) | c.blue() as u32
+}
+
+pub fn fmt_pt(tenths: u16) -> String {
+    if tenths % 10 == 0 { format!("{}", tenths / 10) } else { format!("{:.1}", tenths as f32 / 10.0) }
+}
+
+pub fn numfmt_name(f: &str) -> String {
+    if f.eq_ignore_ascii_case("general") {
+        return "General".into();
+    }
+    if f == "@" {
+        return "Text".into();
+    }
+    if f.contains("* ") || f.starts_with("_-") || f.starts_with("_(") {
+        return "Accounting".into();
+    }
+    if tabula::numfmt::is_date_format(f) {
+        let l = f.to_lowercase();
+        if l.contains('h') || l.contains('s') {
+            if l.contains('d') || l.contains('y') { return "Date & Time".into(); }
+            return "Time".into();
+        }
+        if l.contains("dddd") || l.contains("mmmm") {
+            return "Long Date".into();
+        }
+        return "Short Date".into();
+    }
+    if f.contains('%') {
+        return "Percentage".into();
+    }
+    if f.contains('/') {
+        return "Fraction".into();
+    }
+    if f.to_uppercase().contains("E+") {
+        return "Scientific".into();
+    }
+    if f.contains('£') || f.contains('$') || f.contains('€') {
+        return "Currency".into();
+    }
+    if f.contains('0') || f.contains('#') {
+        return "Number".into();
+    }
+    "Custom".into()
+}
+
+fn config_dir() -> std::path::PathBuf {
+    let base = std::env::var("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config"));
+    base.join("tabula")
+}
+
+fn load_recent() -> Vec<String> {
+    std::fs::read_to_string(config_dir().join("recent")).map(|s| s.lines().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect()).unwrap_or_default()
+}
+
+fn save_recent(v: &[String]) {
+    let d = config_dir();
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("recent"), v.join("\n"));
+}
