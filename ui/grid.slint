@@ -1,4 +1,6 @@
-import { Theme, State, Api, CellVM, PaneVM, XScrollBar } from "common.slint";
+import { TextEdit } from "std-widgets.slint";
+import { Theme, State, Api, CellVM, PaneVM, XScrollBar, TipArea } from "common.slint";
+import { ChartView } from "charts.slint";
 
 component CellView inherits Rectangle {
     in property <CellVM> c;
@@ -60,10 +62,10 @@ component CellView inherits Rectangle {
     // AutoFilter dropdown button
     if c.filter-btn: Rectangle {
         x: parent.width - 17px; y: parent.height - 17px; width: 16px; height: 16px;
-        background: fta.has-hover ? Theme.hover : white;
+        background: fta.has-hover ? Theme.hover : Theme.panel;
         border-width: 1px; border-color: c.filter-active ? Theme.brand : #b4b4bc;
         border-radius: 2px;
-        Text { text: c.filter-active ? "⏷" : "▾"; font-size: 10px; color: c.filter-active ? Theme.brand : Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+        Text { text: c.filter-active ? "▼" : "▾"; font-family: "DejaVu Sans"; font-size: c.filter-active ? 8px : 10px; color: c.filter-active ? Theme.brand : Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
         fta := TouchArea {
             clicked => { Api.filter-click(c.row, c.col, self.absolute-position.x, self.absolute-position.y + 16px); }
         }
@@ -84,7 +86,29 @@ component Pane inherits Rectangle {
             for l in p.hlines: Rectangle { x: 0; y: l.pos; width: l.len; height: 1px; background: Theme.grid-line; }
         }
         if p.sel.show: Rectangle { x: p.sel.x; y: p.sel.y; width: p.sel.w; height: p.sel.h; background: Theme.sel-fill; }
+        // earlier areas of a Ctrl selection
+        for e in p.extra: Rectangle {
+            x: e.x; y: e.y; width: e.w; height: e.h;
+            background: Theme.sel-fill;
+            border-width: 1px; border-color: Theme.brand;
+        }
         for c in root.cells: CellView { c: c; }
+        // notes: a small red triangle in the cell's top-right corner
+        for m in p.marks: Path {
+            x: m.x - 7px; y: m.y; width: 7px; height: 7px;
+            viewbox-width: 7; viewbox-height: 7;
+            commands: "M 0 0 L 7 0 L 7 7 Z";
+            fill: #e02020;
+        }
+        // chart data ranges (series name, categories, values) with a resize handle
+        for b in p.refs: Rectangle {
+            x: b.x; y: b.y; width: b.w; height: b.h;
+            border-width: 2px; border-color: b.color;
+            background: b.tint ? b.color.with-alpha(0.08) : transparent;
+            // a thin light line inside keeps the outline visible on dark cell fills
+            Rectangle { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; border-width: 1px; border-color: #ffffffb0; }
+            if b.handle: Rectangle { x: parent.width - 4px; y: parent.height - 4px; width: 7px; height: 7px; background: b.color; border-width: 1px; border-color: white; }
+        }
         if p.sel.show: Rectangle {
             x: p.sel.x - 1px; y: p.sel.y - 1px; width: p.sel.w + 2px; height: p.sel.h + 2px;
             border-width: 2px; border-color: Theme.brand;
@@ -122,10 +146,12 @@ export component Grid inherits Rectangle {
         if !State.edit-in-bar { ed.focus(); }
     }
     changed gfs => { fs.focus(); }
+    property <int> sel-all: State.edit-select-all-serial;
+    changed sel-all => { if !State.edit-in-bar { ed.select-all(); } }
     changed caret => {
         if State.edit-caret >= 0 && !State.edit-in-bar { ed.set-selection-offsets(State.edit-caret, State.edit-caret); }
     }
-    background: white;
+    background: Theme.cell-bg;
     clip: true;
 
     fs := FocusScope {
@@ -146,8 +172,8 @@ export component Grid inherits Rectangle {
         Pane { p: State.pane2; cells: State.cells2; }
         Pane { p: State.pane1; cells: State.cells1; }
         Pane { p: State.pane0; cells: State.cells0; }
-        if State.freeze-show-x: Rectangle { x: State.frozen-w - 1px; y: 0; width: 1px; height: parent.height; background: #9b9ba3; }
-        if State.freeze-show-y: Rectangle { x: 0; y: State.frozen-h - 1px; width: parent.width; height: 1px; background: #9b9ba3; }
+        if State.freeze-show-x: Rectangle { x: State.frozen-w - 1px; y: 0; width: 1px; height: parent.height; background: Theme.freeze-line; }
+        if State.freeze-show-y: Rectangle { x: 0; y: State.frozen-h - 1px; width: parent.width; height: 1px; background: Theme.freeze-line; }
 
         ta := TouchArea {
             mouse-cursor: State.drag-kind == 2 ? MouseCursor.grabbing
@@ -157,6 +183,9 @@ export component Grid inherits Rectangle {
                 : Api.grid-cursor(self.mouse-x, self.mouse-y) == 3 ? MouseCursor.crosshair
                 : MouseCursor.default;
             pointer-event(e) => {
+                if e.kind == PointerEventKind.move && !self.pressed {
+                    Api.grid-hover(self.mouse-x, self.mouse-y);
+                }
                 State.grid-abs-x = self.absolute-position.x;
                 State.grid-abs-y = self.absolute-position.y;
                 if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
@@ -172,10 +201,84 @@ export component Grid inherits Rectangle {
             moved => {
                 if self.pressed { Api.grid-pointer("move", self.mouse-x, self.mouse-y, false, false, false); }
             }
+            changed has-hover => { if !self.has-hover { Api.grid-hover(-1000px, -1000px); } }
             double-clicked => { Api.grid-pointer("double", self.mouse-x, self.mouse-y, false, false, false); }
             scroll-event(e) => {
                 Api.grid-scroll(e.delta-x, e.delta-y, e.modifiers.control, e.modifiers.shift);
                 return accept;
+            }
+        }
+
+        // charts: those anchored in the scrolling area are clipped below/right of frozen panes
+        Rectangle {
+            x: State.frozen-w; y: State.frozen-h;
+            width: parent.width - self.x; height: parent.height - self.y;
+            clip: true;
+            for ch in State.charts-s: ChartView { c: ch; }
+        }
+        for ch in State.charts-f: ChartView { c: ch; }
+
+        // data validation: circles round invalid entries, the list arrow, the input message
+        for c in State.dv-circles: Rectangle {
+            x: c.x; y: c.y; width: c.w; height: c.h;
+            border-width: 1.6px; border-color: #e02020; border-radius: self.height / 2;
+        }
+        if State.dv-arrow-show: Rectangle {
+            x: State.dv-arrow-x; y: State.dv-arrow-y; width: 17px; height: min(State.dv-arrow-h, 22px);
+            background: dva.has-hover ? Theme.hover : Theme.panel-alt;
+            border-width: 1px; border-color: #a0a0a0;
+            Path {
+                width: 8px; height: 5px; x: (parent.width - 8px) / 2; y: (parent.height - 5px) / 2;
+                viewbox-width: 8; viewbox-height: 5; commands: "M 0 0 L 8 0 L 4 5 Z"; fill: Theme.text;
+            }
+            dva := TipArea { tip: "Choose from the list (Alt+Down)"; clicked => { Api.command("dv-list"); } }
+        }
+        if State.dv-tip-show: Rectangle {
+            x: State.dv-tip-x; y: State.dv-tip-y;
+            width: min(260px, max(dvt.preferred-width, 120px) + 14px);
+            height: dvl.preferred-height;
+            background: #ffffe1;
+            border-width: 1px; border-color: #808080;
+            drop-shadow-blur: 4px; drop-shadow-color: #00000030; drop-shadow-offset-x: 1px; drop-shadow-offset-y: 1px;
+            dvl := VerticalLayout {
+                padding: 6px; spacing: 3px;
+                if State.dv-tip-title != "": Text { text: State.dv-tip-title; font-size: 11.5px; font-weight: 700; color: #202020; wrap: word-wrap; }
+                dvt := Text { text: State.dv-tip-msg; font-size: 11px; color: #202020; wrap: word-wrap; }
+            }
+        }
+
+        // notes
+        for n in State.notes: Rectangle {
+            // connector from the cell corner to the note
+            Path {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                viewbox-width: self.width / 1px; viewbox-height: self.height / 1px;
+                commands: "M " + (n.ax / 1px) + " " + (n.ay / 1px) + " L " + (n.x / 1px) + " " + ((n.y + 8px) / 1px);
+                stroke: #606060; stroke-width: 1px;
+            }
+            Rectangle {
+                x: n.x; y: n.y; width: n.w; height: n.h;
+                background: #ffffe1;
+                border-width: 1px; border-color: n.editing ? Theme.brand : #808080;
+                drop-shadow-blur: 4px; drop-shadow-color: #00000030; drop-shadow-offset-x: 1px; drop-shadow-offset-y: 1px;
+                VerticalLayout {
+                    padding: 5px; spacing: 2px;
+                    if n.author != "": Text { text: n.author + ":"; font-size: 11px; font-weight: 700; color: #202020; }
+                    if !n.editing: Text { text: n.text; font-size: 11px; color: #202020; wrap: word-wrap; vertical-stretch: 1; }
+                    if n.editing: FocusScope {
+                        vertical-stretch: 1;
+                        key-pressed(e) => {
+                            if e.text == Key.Escape { Api.command("note-done"); return accept; }
+                            return reject;
+                        }
+                        te := TextEdit {
+                            text <=> State.note-text;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            init => { self.focus(); }
+                        }
+                    }
+                }
             }
         }
 
@@ -184,7 +287,7 @@ export component Grid inherits Rectangle {
             x: State.edit-x - 1px; y: State.edit-y - 1px;
             width: max(State.edit-w + 2px, ed.preferred-width + 10px);
             height: max(State.edit-h + 2px, ed.preferred-height + 4px);
-            background: white;
+            background: Theme.cell-bg;
             border-width: 2px; border-color: Theme.brand;
             drop-shadow-blur: 4px; drop-shadow-color: #00000030;
         }
@@ -207,6 +310,16 @@ export component Grid inherits Rectangle {
                 horizontal-alignment: left;
                 color: Theme.text;
                 edited => { Api.edit-changed(self.text); }
+            }
+            // references coloured on top of the editor's text (same font, same place)
+            if State.edit-styled-on: StyledText {
+                x: ed.x; y: ed.y; width: ed.width; height: ed.height;
+                text: State.edit-styled;
+                default-font-family: State.edit-family;
+                default-font-size: State.edit-size;
+                default-color: Theme.text;
+                vertical-alignment: center;
+                horizontal-alignment: left;
             }
         }
         }
@@ -310,25 +423,25 @@ export component Grid inherits Rectangle {
     // ----- outline (group) gutters -----
     if State.row-outline-w > 0: Rectangle {
         x: 0; y: root.oy; width: State.row-outline-w; height: cells-area.height;
-        background: #fafafc;
+        background: Theme.panel-alt;
         clip: true;
         for o in State.row-outline: Rectangle {
             x: o.x; y: o.y; width: o.w; height: o.h;
-            background: o.kind == 0 ? #707078 : white;
+            background: o.kind == 0 ? Theme.muted : Theme.panel;
             border-width: o.kind == 1 ? 1px : 0;
-            border-color: #707078;
+            border-color: Theme.muted;
             if o.kind == 1: Text { text: o.plus ? "+" : "−"; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; }
             if o.kind == 1: TouchArea { clicked => { Api.outline-click(o, true); } }
         }
     }
     if State.row-outline-w > 0: Rectangle {
         x: 0; y: State.col-outline-h; width: State.row-outline-w; height: State.col-header-h;
-        background: #fafafc;
+        background: Theme.panel-alt;
         HorizontalLayout {
             padding-left: 2px; spacing: 1px;
             for i in State.row-levels + 1: Rectangle {
                 width: 14px;
-                Rectangle { y: 3px; height: 15px; border-width: 1px; border-color: #9a9aa2; background: white;
+                Rectangle { y: 3px; height: 15px; border-width: 1px; border-color: Theme.muted; background: Theme.panel;
                     Text { text: i + 1; font-size: 9.5px; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 TouchArea { clicked => { Api.outline-level(true, i + 1); } }
@@ -337,25 +450,25 @@ export component Grid inherits Rectangle {
     }
     if State.col-outline-h > 0: Rectangle {
         x: root.ox; y: 0; width: cells-area.width; height: State.col-outline-h;
-        background: #fafafc;
+        background: Theme.panel-alt;
         clip: true;
         for o in State.col-outline: Rectangle {
             x: o.x; y: o.y; width: o.w; height: o.h;
-            background: o.kind == 0 ? #707078 : white;
+            background: o.kind == 0 ? Theme.muted : Theme.panel;
             border-width: o.kind == 1 ? 1px : 0;
-            border-color: #707078;
+            border-color: Theme.muted;
             if o.kind == 1: Text { text: o.plus ? "+" : "−"; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; }
             if o.kind == 1: TouchArea { clicked => { Api.outline-click(o, false); } }
         }
     }
     if State.col-outline-h > 0: Rectangle {
         x: State.row-outline-w; y: 0; width: State.row-header-w; height: State.col-outline-h;
-        background: #fafafc;
+        background: Theme.panel-alt;
         VerticalLayout {
             padding-top: 1px; spacing: 1px;
             for i in State.col-levels + 1: Rectangle {
                 height: 14px;
-                Rectangle { x: 14px; width: 15px; border-width: 1px; border-color: #9a9aa2; background: white;
+                Rectangle { x: 14px; width: 15px; border-width: 1px; border-color: Theme.muted; background: Theme.panel;
                     Text { text: i + 1; font-size: 9.5px; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 TouchArea { clicked => { Api.outline-level(false, i + 1); } }

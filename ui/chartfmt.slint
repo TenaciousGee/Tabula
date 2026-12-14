@@ -1,0 +1,270 @@
+// Format pane for charts: pick a chart element (or click it in the chart) and change it.
+import { LineEdit, CheckBox, ComboBox, Button, ScrollView } from "std-widgets.slint";
+import { Theme, State, Api, Icon, TipArea } from "common.slint";
+
+export global Fmt {
+    in property <string> heading;
+    in property <[string]> elements;
+    in-out property <int> element;
+    in property <string> kind;
+    in property <string> error;
+    // series
+    in-out property <string> s-name;
+    in-out property <string> s-vals;
+    in-out property <string> s-cats;
+    in property <string> cats-label: "Category labels";
+    in property <color> s-fill;
+    in property <bool> s-fill-auto;
+    in property <color> s-line;
+    in property <bool> s-line-auto;
+    in-out property <string> s-width;
+    in-out property <bool> s-markers;
+    in-out property <bool> s-labels;
+    in-out property <bool> s-shown: true;
+    in property <bool> is-line;
+    in property <bool> is-round;
+    in property <[string]> points;
+    in-out property <int> point;
+    in property <color> p-fill;
+    in property <bool> p-fill-auto;
+    in property <bool> can-up;
+    in property <bool> can-down;
+    // title
+    in-out property <bool> t-show;
+    in-out property <string> t-text;
+    in-out property <string> t-size;
+    in-out property <bool> t-bold;
+    in property <color> t-color;
+    // legend
+    in-out property <int> l-pos;
+    in-out property <string> l-size;
+    in property <color> l-color;
+    // axis
+    in property <bool> ax-numeric;
+    in property <bool> ax-is-val;
+    in-out property <string> ax-title;
+    in-out property <string> ax-min;
+    in-out property <string> ax-max;
+    in-out property <string> ax-major;
+    in-out property <string> ax-fmt;
+    in-out property <string> ax-size;
+    in property <color> ax-color;
+    in-out property <bool> ax-hide;
+    in-out property <bool> ax-grid;
+    // chart area / plot area
+    in property <color> a-fill;
+    in property <color> a-border;
+    in-out property <bool> a-no-border;
+    in-out property <int> a-style;
+    in property <color> pl-fill;
+    in property <bool> pl-auto;
+    // data labels
+    in-out property <bool> d-show;
+    in-out property <string> d-size;
+    in property <color> d-color;
+}
+
+component Section inherits Text {
+    font-size: 12px; font-weight: 600; color: Theme.brand-dark;
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 8px; height: 28px;
+    Text { text: root.label; width: 96px; font-size: 11.5px; vertical-alignment: center; color: Theme.text; }
+    @children
+}
+
+// A colour swatch that opens the palette; `key` names the property it sets.
+component Swatch inherits Rectangle {
+    in property <color> value;
+    in property <bool> auto;
+    in property <string> key;
+    height: 24px;
+    horizontal-stretch: 1;
+    border-width: 1px; border-color: ta.has-hover ? Theme.brand : Theme.border; border-radius: 3px;
+    background: Theme.panel;
+    HorizontalLayout {
+        padding: 3px; spacing: 6px;
+        Rectangle {
+            width: 30px;
+            background: root.auto ? white : root.value;
+            border-width: 1px; border-color: Theme.border;
+            if root.auto: Text { text: "A"; font-size: 10px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Text { text: root.auto ? "Automatic" : "Custom"; font-size: 11px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+        Text { text: "▾"; font-family: "DejaVu Sans"; font-size: 10px; color: Theme.muted; vertical-alignment: center; }
+    }
+    ta := TouchArea {
+        clicked => { Api.open-palette("chart:" + root.key, root.absolute-position.x, root.absolute-position.y + root.height); }
+    }
+}
+
+// A text field that applies its value when Enter is pressed or focus leaves it.
+component Field inherits LineEdit {
+    in property <string> key;
+    font-size: 11.5px;
+    min-width: 40px;
+    horizontal-stretch: 1;
+    accepted => { Api.fmt-set(root.key, self.text); }
+    changed has-focus => { if !self.has-focus { Api.fmt-set(root.key, self.text); } }
+}
+
+
+// The button beside a range field: click, then drag over the cells in the sheet.
+component PickButton inherits Rectangle {
+    in property <string> key;
+    width: 24px; height: 24px; border-radius: 3px;
+    background: pta.has-hover ? Theme.hover : transparent;
+    border-width: 1px; border-color: Theme.border;
+    Icon { name: "range-pick"; width: 15px; height: 15px; }
+    pta := TipArea { tip: "Select Range"; tip-body: "Click here, then drag across the cells in the sheet to use for this part of the chart. Esc cancels."; clicked => { Api.fmt-set("pick", root.key); } }
+}
+
+export component FormatPane inherits Rectangle {
+    background: Theme.panel;
+    Rectangle { x: 0; width: 1px; background: Theme.border; }
+    VerticalLayout {
+        padding: 10px; padding-left: 12px; spacing: 6px;
+        HorizontalLayout {
+            height: 24px;
+            Text { text: Fmt.heading; font-size: 15px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Rectangle {
+                width: 24px;
+                background: xta.has-hover ? Theme.hover : transparent; border-radius: 3px;
+                Icon { name: "close"; width: 12px; height: 12px; }
+                xta := TouchArea { clicked => { Api.command("chart-format-close"); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Element"; width: 56px; font-size: 11.5px; vertical-alignment: center; }
+            ComboBox {
+                horizontal-stretch: 1;
+                model: Fmt.elements;
+                current-index <=> Fmt.element;
+                selected => { Api.fmt-set("element", Fmt.element); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        fsv := ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: fsv.visible-width;
+                padding-right: 6px; spacing: 4px; alignment: start;
+
+                // ---- series ----
+                if Fmt.kind == "series": VerticalLayout {
+                    spacing: 4px;
+                    Section { text: "Series data"; }
+                    Row { label: "Series name"; Field { key: "s-name"; text <=> Fmt.s-name; placeholder-text: "=Sheet1!$B$1 or text"; } PickButton { key: "s-name"; } }
+                    Row { label: "Series values"; Field { key: "s-vals"; text <=> Fmt.s-vals; placeholder-text: "=Sheet1!$B$2:$B$13"; } PickButton { key: "s-vals"; } }
+                    Row { label: Fmt.cats-label; Field { key: "s-cats"; text <=> Fmt.s-cats; placeholder-text: "(none)"; } PickButton { key: "s-cats"; } }
+                    Text { text: "Start with = for a cell reference, or type a name. Press Enter to apply."; font-size: 10.5px; color: Theme.muted; wrap: word-wrap; }
+                    Section { text: Fmt.is-line ? "Line and markers" : "Fill and border"; }
+                    Row { label: Fmt.is-line ? "Marker fill" : "Fill"; Swatch { key: "s-fill"; value: Fmt.s-fill; auto: Fmt.s-fill-auto; } }
+                    Row { label: Fmt.is-line ? "Line colour" : "Border"; Swatch { key: "s-line"; value: Fmt.s-line; auto: Fmt.s-line-auto; } }
+                    Row { label: Fmt.is-line ? "Line width (pt)" : "Border width (pt)"; Field { key: "s-width"; text <=> Fmt.s-width; placeholder-text: "Automatic"; } }
+                    if Fmt.is-line: CheckBox { text: "Show markers"; checked <=> Fmt.s-markers; toggled => { Api.fmt-set("s-markers", self.checked ? "1" : "0"); } }
+                    CheckBox { text: "Show this series in the chart"; checked <=> Fmt.s-shown; toggled => { Api.fmt-set("s-shown", self.checked ? "1" : "0"); } }
+                    CheckBox { text: "Data labels for this series"; checked <=> Fmt.s-labels; toggled => { Api.fmt-set("s-labels", self.checked ? "1" : "0"); } }
+                    Section { text: "Data point"; }
+                    Row {
+                        label: "Point";
+                        ComboBox { horizontal-stretch: 1; model: Fmt.points; current-index <=> Fmt.point; selected => { Api.fmt-set("point", Fmt.point); } }
+                    }
+                    if Fmt.point > 0: Row { label: Fmt.is-round ? "Slice colour" : "Point colour"; Swatch { key: "p-fill"; value: Fmt.p-fill; auto: Fmt.p-fill-auto; } }
+                    Section { text: "Series"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: "Move Up"; enabled: Fmt.can-up; clicked => { Api.fmt-set("s-up", ""); } }
+                        Button { text: "Move Down"; enabled: Fmt.can-down; clicked => { Api.fmt-set("s-down", ""); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: "Add Series"; clicked => { Api.fmt-set("s-add", ""); } }
+                        Button { text: "Remove"; clicked => { Api.fmt-set("s-delete", ""); } }
+                    }
+                }
+
+                // ---- title ----
+                if Fmt.kind == "title": VerticalLayout {
+                    spacing: 4px;
+                    CheckBox { text: "Show chart title"; checked <=> Fmt.t-show; toggled => { Api.fmt-set("t-show", self.checked ? "1" : "0"); } }
+                    Row { label: "Text"; Field { key: "t-text"; text <=> Fmt.t-text; } }
+                    Section { text: "Font"; }
+                    Row { label: "Size (pt)"; Field { key: "t-size"; text <=> Fmt.t-size; placeholder-text: "14"; } }
+                    Row { label: "Colour"; Swatch { key: "t-color"; value: Fmt.t-color; auto: false; } }
+                    CheckBox { text: "Bold"; checked <=> Fmt.t-bold; toggled => { Api.fmt-set("t-bold", self.checked ? "1" : "0"); } }
+                }
+
+                // ---- legend ----
+                if Fmt.kind == "legend": VerticalLayout {
+                    spacing: 4px;
+                    Row {
+                        label: "Position";
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: ["None", "Right", "Top", "Left", "Bottom"];
+                            current-index <=> Fmt.l-pos;
+                            selected => { Api.fmt-set("l-pos", Fmt.l-pos == 0 ? "none" : Fmt.l-pos == 1 ? "right" : Fmt.l-pos == 2 ? "top" : Fmt.l-pos == 3 ? "left" : "bottom"); }
+                        }
+                    }
+                    Section { text: "Font"; }
+                    Row { label: "Size (pt)"; Field { key: "l-size"; text <=> Fmt.l-size; placeholder-text: "9"; } }
+                    Row { label: "Colour"; Swatch { key: "l-color"; value: Fmt.l-color; auto: false; } }
+                }
+
+                // ---- axes ----
+                if Fmt.kind == "axis": VerticalLayout {
+                    spacing: 4px;
+                    Row { label: "Axis title"; Field { key: "ax-title"; text <=> Fmt.ax-title; placeholder-text: "(none)"; } }
+                    if Fmt.ax-numeric: Section { text: "Bounds and units"; }
+                    if Fmt.ax-numeric: Row { label: "Minimum"; Field { key: "ax-min"; text <=> Fmt.ax-min; placeholder-text: "Auto"; } }
+                    if Fmt.ax-numeric: Row { label: "Maximum"; Field { key: "ax-max"; text <=> Fmt.ax-max; placeholder-text: "Auto"; } }
+                    if Fmt.ax-numeric: Row { label: "Major unit"; Field { key: "ax-major"; text <=> Fmt.ax-major; placeholder-text: "Auto"; } }
+                    Section { text: "Labels"; }
+                    Row { label: "Number format"; Field { key: "ax-fmt"; text <=> Fmt.ax-fmt; placeholder-text: "Linked to source"; } }
+                    Row { label: "Size (pt)"; Field { key: "ax-size"; text <=> Fmt.ax-size; placeholder-text: "9"; } }
+                    Row { label: "Colour"; Swatch { key: "ax-color"; value: Fmt.ax-color; auto: false; } }
+                    if Fmt.ax-is-val: CheckBox { text: "Major gridlines"; checked <=> Fmt.ax-grid; toggled => { Api.fmt-set("ax-grid", self.checked ? "1" : "0"); } }
+                    CheckBox { text: "Hide axis labels"; checked <=> Fmt.ax-hide; toggled => { Api.fmt-set("ax-hide", self.checked ? "1" : "0"); } }
+                }
+
+                // ---- chart area ----
+                if Fmt.kind == "area": VerticalLayout {
+                    spacing: 4px;
+                    Row { label: "Fill"; Swatch { key: "a-fill"; value: Fmt.a-fill; auto: false; } }
+                    Row { label: "Border"; Swatch { key: "a-border"; value: Fmt.a-border; auto: false; } }
+                    CheckBox { text: "No border"; checked <=> Fmt.a-no-border; toggled => { Api.fmt-set("a-border", self.checked ? "none" : "auto"); } }
+                    Row {
+                        label: "Colours";
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: ["Colourful", "Monochrome Blue", "Monochrome Green", "Monochrome Orange"];
+                            current-index <=> Fmt.a-style;
+                            selected => { Api.fmt-set("a-style", Fmt.a-style); }
+                        }
+                    }
+                }
+
+                // ---- plot area ----
+                if Fmt.kind == "plot": VerticalLayout {
+                    spacing: 4px;
+                    Row { label: "Fill"; Swatch { key: "pl-fill"; value: Fmt.pl-fill; auto: Fmt.pl-auto; } }
+                }
+
+                // ---- data labels ----
+                if Fmt.kind == "labels": VerticalLayout {
+                    spacing: 4px;
+                    CheckBox { text: "Show data labels (all series)"; checked <=> Fmt.d-show; toggled => { Api.fmt-set("d-show", self.checked ? "1" : "0"); } }
+                    Section { text: "Font"; }
+                    Row { label: "Size (pt)"; Field { key: "d-size"; text <=> Fmt.d-size; placeholder-text: "8"; } }
+                    Row { label: "Colour"; Swatch { key: "d-color"; value: Fmt.d-color; auto: false; } }
+                }
+
+                if Fmt.error != "": Text { text: Fmt.error; color: #c0392b; font-size: 11px; wrap: word-wrap; }
+            }
+        }
+    }
+}

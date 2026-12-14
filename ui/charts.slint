@@ -1,0 +1,152 @@
+// Charts floating over the grid: drawing, selection, moving and resizing.
+import { Theme, State, Api, ChartVM } from "common.slint";
+
+component Handle inherits Rectangle {
+    in property <int> hx;   // -1 left edge, 0 middle, 1 right edge
+    in property <int> hy;   // -1 top edge, 0 middle, 1 bottom edge
+    callback dragged(length, length);
+    callback released(length, length);
+    property <length> sx;
+    property <length> sy;
+    width: 9px; height: 9px;
+    background: white;
+    border-width: 1px; border-color: #6e6e78; border-radius: 2px;
+    TouchArea {
+        x: -4px; y: -4px; width: 17px; height: 17px;
+        mouse-cursor: root.hx == 0 ? MouseCursor.ns-resize
+            : root.hy == 0 ? MouseCursor.ew-resize
+            : root.hx == root.hy ? MouseCursor.nwse-resize
+            : MouseCursor.nesw-resize;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                root.sx = self.absolute-position.x + self.mouse-x;
+                root.sy = self.absolute-position.y + self.mouse-y;
+            }
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                root.released(self.absolute-position.x + self.mouse-x - root.sx, self.absolute-position.y + self.mouse-y - root.sy);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.dragged(self.absolute-position.x + self.mouse-x - root.sx, self.absolute-position.y + self.mouse-y - root.sy);
+            }
+        }
+    }
+}
+
+export component ChartView inherits Rectangle {
+    in property <ChartVM> c;
+    // live move offset while dragging
+    property <length> mx;
+    property <length> my;
+    property <length> sx;
+    property <length> sy;
+    property <bool> moving;
+    // resize ghost
+    property <bool> sizing;
+    property <length> gx;
+    property <length> gy;
+    property <length> gw;
+    property <length> gh;
+    x: c.x + mx;
+    y: c.y + my;
+    width: c.w;
+    height: c.h;
+
+    function resize(hx: int, hy: int, dx: length, dy: length) {
+        root.sizing = true;
+        root.gx = hx < 0 ? min(dx, c.w - 40px) : 0;
+        root.gw = hx < 0 ? -min(dx, c.w - 40px) : hx > 0 ? max(dx, 40px - c.w) : 0;
+        root.gy = hy < 0 ? min(dy, c.h - 30px) : 0;
+        root.gh = hy < 0 ? -min(dy, c.h - 30px) : hy > 0 ? max(dy, 30px - c.h) : 0;
+    }
+    function finish() {
+        if root.sizing { Api.chart-resize(c.index, root.gx, root.gy, root.gw, root.gh); }
+        root.sizing = false; root.gx = 0; root.gy = 0; root.gw = 0; root.gh = 0;
+    }
+
+    Rectangle {
+        clip: true;
+        drop-shadow-blur: c.selected ? 6px : 0px;
+        drop-shadow-color: #00000030;
+        background: white;
+        for p in c.paths: Path {
+            x: 0; y: 0;
+            width: root.c.w; height: root.c.h;
+            viewbox-x: 0; viewbox-y: 0;
+            viewbox-width: root.c.w / 1px; viewbox-height: root.c.h / 1px;
+            commands: p.d;
+            fill: p.fill;
+            stroke: p.stroke;
+            stroke-width: p.sw;
+        }
+        for t in c.texts: Text {
+            x: t.x; y: t.y; width: t.w; height: t.h;
+            text: t.text;
+            font-size: t.size;
+            color: t.color;
+            font-weight: t.bold ? 700 : 400;
+            horizontal-alignment: t.align == 0 ? TextHorizontalAlignment.left : t.align == 1 ? TextHorizontalAlignment.center : TextHorizontalAlignment.right;
+            vertical-alignment: t.wrap ? TextVerticalAlignment.top : TextVerticalAlignment.center;
+            wrap: t.wrap ? TextWrap.word-wrap : TextWrap.no-wrap;
+            overflow: clip;
+            transform-rotation: t.rot * 1deg;
+        }
+    }
+
+    body := TouchArea {
+        mouse-cursor: MouseCursor.move;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                Api.chart-click(c.index, self.mouse-x, self.mouse-y, false);
+                root.sx = self.absolute-position.x + self.mouse-x;
+                root.sy = self.absolute-position.y + self.mouse-y;
+                root.moving = false;
+            } else if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                Api.chart-click(c.index, self.mouse-x, self.mouse-y, false);
+                Api.open-menu("chart", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                if root.moving { Api.chart-move(c.index, root.mx, root.my); }
+                root.mx = 0; root.my = 0; root.moving = false;
+            }
+        }
+        moved => {
+            if self.pressed {
+                let dx = self.absolute-position.x + self.mouse-x - root.sx;
+                let dy = self.absolute-position.y + self.mouse-y - root.sy;
+                if abs(dx) > 3px || abs(dy) > 3px { root.moving = true; }
+                if root.moving { root.mx = dx; root.my = dy; }
+            }
+        }
+        double-clicked => { Api.chart-click(c.index, self.mouse-x, self.mouse-y, true); }
+        scroll-event(e) => {
+            Api.grid-scroll(e.delta-x, e.delta-y, e.modifiers.control, e.modifiers.shift);
+            return accept;
+        }
+    }
+
+    if c.selected: Rectangle {
+        border-width: 1px; border-color: #6e6e78;
+    }
+    // the selected chart element
+    if c.selected && c.sel-show && !root.moving: Rectangle {
+        x: c.sel-x - 2px; y: c.sel-y - 2px; width: c.sel-w + 4px; height: c.sel-h + 4px;
+        border-width: 1.5px; border-color: Theme.brand; border-radius: 2px;
+        background: #5a4fcf12;
+    }
+    if c.selected && !root.moving: Handle { x: -4px; y: -4px; hx: -1; hy: -1; dragged(dx, dy) => { root.resize(-1, -1, dx, dy); } released => { root.finish(); } }
+    if c.selected && !root.moving: Handle { x: (root.width - 9px) / 2; y: -4px; hx: 0; hy: -1; dragged(dx, dy) => { root.resize(0, -1, dx, dy); } released => { root.finish(); } }
+    if c.selected && !root.moving: Handle { x: root.width - 5px; y: -4px; hx: 1; hy: -1; dragged(dx, dy) => { root.resize(1, -1, dx, dy); } released => { root.finish(); } }
+    if c.selected && !root.moving: Handle { x: -4px; y: (root.height - 9px) / 2; hx: -1; hy: 0; dragged(dx, dy) => { root.resize(-1, 0, dx, dy); } released => { root.finish(); } }
+    if c.selected && !root.moving: Handle { x: root.width - 5px; y: (root.height - 9px) / 2; hx: 1; hy: 0; dragged(dx, dy) => { root.resize(1, 0, dx, dy); } released => { root.finish(); } }
+    if c.selected && !root.moving: Handle { x: -4px; y: root.height - 5px; hx: -1; hy: 1; dragged(dx, dy) => { root.resize(-1, 1, dx, dy); } released => { root.finish(); } }
+    if c.selected && !root.moving: Handle { x: (root.width - 9px) / 2; y: root.height - 5px; hx: 0; hy: 1; dragged(dx, dy) => { root.resize(0, 1, dx, dy); } released => { root.finish(); } }
+    if c.selected && !root.moving: Handle { x: root.width - 5px; y: root.height - 5px; hx: 1; hy: 1; dragged(dx, dy) => { root.resize(1, 1, dx, dy); } released => { root.finish(); } }
+
+    if root.sizing: Rectangle {
+        x: root.gx; y: root.gy;
+        width: root.c.w + root.gw; height: root.c.h + root.gh;
+        border-width: 1.5px; border-color: Theme.brand;
+        background: #5a4fcf14;
+    }
+}

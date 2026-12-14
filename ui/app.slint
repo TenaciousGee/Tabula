@@ -1,20 +1,53 @@
-import { LineEdit, Button } from "std-widgets.slint";
-import { Theme, State, Api, Icon, XScrollBar, CellVM, HeaderVM, LineVM, TabVM, OutlineVM, MenuEntryVM, CheckItemVM, SortLevelVM, RuleVM, RectVM, PaneVM, TcColVM } from "common.slint";
+import "../assets/fonts/Inter-Regular.otf";
+import "../assets/fonts/Inter-Medium.otf";
+import "../assets/fonts/Inter-SemiBold.otf";
+import "../assets/fonts/Inter-Bold.otf";
+import "../assets/fonts/Inter-ExtraBold.otf";
+import "../assets/fonts/Inter-Italic.otf";
+import "../assets/fonts/Caladea-Bold.ttf";
+import "../assets/fonts/Caladea-BoldItalic.ttf";
+import "../assets/fonts/Caladea-Italic.ttf";
+import "../assets/fonts/Caladea-Regular.ttf";
+import "../assets/fonts/Carlito-Bold.ttf";
+import "../assets/fonts/Carlito-BoldItalic.ttf";
+import "../assets/fonts/Carlito-Italic.ttf";
+import "../assets/fonts/Carlito-Regular.ttf";
+import "../assets/fonts/DejaVuSansMono-Bold.ttf";
+import "../assets/fonts/DejaVuSansMono.ttf";
+import "../assets/fonts/DejaVuSans.ttf";
+import "../assets/fonts/LiberationMono-Bold.ttf";
+import "../assets/fonts/LiberationMono-BoldItalic.ttf";
+import "../assets/fonts/LiberationMono-Italic.ttf";
+import "../assets/fonts/LiberationMono-Regular.ttf";
+import "../assets/fonts/LiberationSans-Bold.ttf";
+import "../assets/fonts/LiberationSans-BoldItalic.ttf";
+import "../assets/fonts/LiberationSans-Italic.ttf";
+import "../assets/fonts/LiberationSans-Regular.ttf";
+import "../assets/fonts/LiberationSerif-Bold.ttf";
+import "../assets/fonts/LiberationSerif-BoldItalic.ttf";
+import "../assets/fonts/LiberationSerif-Italic.ttf";
+import "../assets/fonts/LiberationSerif-Regular.ttf";
+import { LineEdit, Button, Palette } from "std-widgets.slint";
+import { Theme, State, Api, Icon, Tip, TipArea, TooltipLayer, XScrollBar, CellVM, HeaderVM, LineVM, TabVM, OutlineVM, MenuEntryVM, CheckItemVM, SortLevelVM, RuleVM, RectVM, PaneVM, TcColVM, FileItemVM } from "common.slint";
 import { Ribbon } from "ribbon.slint";
 import { Grid } from "grid.slint";
-import { Dlg, Swatches, FormatCellsDialog, SortDialog, FilterPopup, DedupeDialog, TextToColumnsDialog, PasteSpecialDialog, CondFormatDialog, CondManageDialog, FindDialog, GoToDialog, InsertDeleteDialog, MessageDialog, InputDialog, FunctionDialog, SheetListDialog } from "dialogs.slint";
+import { Dlg, Swatches, FormatCellsDialog, SortDialog, FilterPopup, DedupeDialog, TextToColumnsDialog, PasteSpecialDialog, CondFormatDialog, CondManageDialog, FindDialog, GoToDialog, InsertDeleteDialog, MessageDialog, InputDialog, FunctionDialog, SheetListDialog, FileDialog, PivotCreateDialog, PivotFieldDialog, PrintDialog, LinksDialog, ChartFilterDialog, ValidationDialog, ValidationAlert, SettingsDialog } from "dialogs.slint";
+import { PivotPane } from "pivot.slint";
+import { FormatPane, Fmt } from "chartfmt.slint";
 
-export { Theme, State, Api, Dlg, CellVM, HeaderVM, LineVM, TabVM, OutlineVM, MenuEntryVM, CheckItemVM, SortLevelVM, RuleVM, RectVM, PaneVM, TcColVM }
+export { Theme, State, Api, Dlg, Fmt, CellVM, HeaderVM, LineVM, TabVM, OutlineVM, MenuEntryVM, CheckItemVM, SortLevelVM, RuleVM, RectVM, PaneVM, TcColVM, FileItemVM }
 
 component QatButton inherits Rectangle {
     in property <string> icon;
+    in property <string> tip;
+    in property <string> tip-body;
     in property <bool> enabled: true;
     callback clicked();
     width: 28px; height: 26px; border-radius: 4px;
     background: ta.has-hover && enabled ? #ffffff30 : transparent;
     opacity: enabled ? 1 : 0.45;
-    Icon { name: root.icon; colorize: white; width: 16px; height: 16px; }
-    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    Icon { name: root.icon; colorize: Theme.title-text; width: 16px; height: 16px; }
+    ta := TipArea { tip: root.tip; tip-body: root.tip-body; enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
 component TitleBar inherits Rectangle {
@@ -24,10 +57,10 @@ component TitleBar inherits Rectangle {
         padding-left: 8px; padding-right: 8px; spacing: 2px;
         Image { source: @image-url("../assets/tabula-256.png"); width: 22px; height: 22px; y: 7px; }
         Rectangle { width: 6px; }
-        QatButton { icon: "save"; clicked => { Api.command("save"); } }
-        QatButton { icon: "undo"; enabled: State.can-undo; clicked => { Api.command("undo"); } }
-        QatButton { icon: "redo"; enabled: State.can-redo; clicked => { Api.command("redo"); } }
-        Text { text: State.title + "  ·  Tabula"; color: white; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
+        QatButton { tip: "Save (Ctrl+S)"; tip-body: "Save this workbook. Use F12 to save a copy under another name."; icon: "save"; clicked => { Api.command("save"); } }
+        QatButton { tip: "Undo (Ctrl+Z)"; tip-body: "Reverse your last action."; icon: "undo"; enabled: State.can-undo; clicked => { Api.command("undo"); } }
+        QatButton { tip: "Redo (Ctrl+Y)"; tip-body: "Do again what you just undid."; icon: "redo"; enabled: State.can-redo; clicked => { Api.command("redo"); } }
+        Text { text: State.title + "  ·  Tabula"; color: Theme.title-text; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
         Text { text: State.keytips; color: #ffffffcc; font-size: 11px; vertical-alignment: center; }
     }
 }
@@ -35,12 +68,14 @@ component TitleBar inherits Rectangle {
 component FormulaBar inherits Rectangle {
     property <int> efs: State.edit-focus-serial;
     property <int> caret: State.edit-caret-serial;
+    property <int> sel-all: State.edit-select-all-serial;
+    changed sel-all => { if State.edit-in-bar { bar.select-all(); } }
     changed efs => { if State.edit-in-bar { bar.focus(); } }
     property <int> cur: bar.cursor-position-byte-offset;
     changed cur => { if State.edit-in-bar { State.edit-cursor = cur; } }
     changed caret => { if State.edit-caret >= 0 && State.edit-in-bar { bar.set-selection-offsets(State.edit-caret, State.edit-caret); } }
     height: State.fbar-h;
-    background: white;
+    background: Theme.panel;
     property <length> drag-h;
     property <length> drag-y;
     HorizontalLayout {
@@ -53,6 +88,7 @@ component FormulaBar inherits Rectangle {
         Rectangle {
             width: 110px; height: 24px;
             border-width: 1px; border-color: Theme.border; border-radius: 3px;
+            TipArea { tip: "Name Box"; tip-body: "Shows the selected cell. Type a reference such as B7 or A1:D20 and press Enter to go there."; }
             nb := TextInput {
                 x: 6px; width: parent.width - 12px;
                 text: State.name-box;
@@ -62,21 +98,21 @@ component FormulaBar inherits Rectangle {
                 accepted => { Api.name-box(self.text); }
             }
         }
-        Text { text: "⋮"; color: Theme.muted; vertical-alignment: center; }
+        Text { text: "⋮"; font-family: "DejaVu Sans"; color: Theme.muted; vertical-alignment: center; }
         Rectangle {
             width: 22px; opacity: State.editing ? 1 : 0.35;
             Icon { name: "close"; width: 13px; height: 13px; colorize: #c42b1c; }
-            TouchArea { clicked => { Api.command("edit-cancel"); } }
+            TipArea { tip: "Cancel (Esc)"; tip-body: "Discard the changes to this cell."; clicked => { Api.command("edit-cancel"); } }
         }
         Rectangle {
             width: 22px; opacity: State.editing ? 1 : 0.35;
             Icon { name: "check"; width: 15px; height: 15px; colorize: #107c10; }
-            TouchArea { clicked => { Api.command("edit-commit"); } }
+            TipArea { tip: "Enter"; tip-body: "Confirm the entry in this cell."; clicked => { Api.command("edit-commit"); } }
         }
         Rectangle {
             width: 24px;
             Text { text: "fx"; font-italic: true; font-size: 14px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { Api.command("insert-function"); } }
+            TipArea { tip: "Insert Function (Shift+F3)"; tip-body: "Pick a function and get help filling in its arguments."; clicked => { Api.command("insert-function"); } }
         }
         }
         }
@@ -95,6 +131,14 @@ component FormulaBar inherits Rectangle {
                     font-size: 13px;
                     vertical-alignment: State.fbar-h > 40px ? top : center;
                     edited => { Api.edit-changed(self.text); }
+                }
+                // coloured references, while the whole formula fits (the editor isn't scrolled)
+                if State.edit-styled-on && bar.preferred-height <= bar.height + 1px: StyledText {
+                    x: bar.x; y: bar.y; width: bar.width; height: bar.height;
+                    text: State.edit-styled;
+                    default-font-size: 13px;
+                    default-color: Theme.text;
+                    vertical-alignment: State.fbar-h > 40px ? top : center;
                 }
             }
             if !State.editing: TouchArea { clicked => { Api.start-bar-edit(); } }
@@ -132,10 +176,13 @@ component NavButton inherits Rectangle {
     callback clicked();
     width: 22px; height: 26px; border-radius: 3px;
     background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
-    Text { text: root.glyph; font-size: 10px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
-    ta := TouchArea {
+    Text { text: root.glyph; font-family: "DejaVu Sans"; font-size: 10px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TipArea {
+        tip: root.tip;
+        tip-body: "Right-click to see all sheets.";
         clicked => { root.clicked(); }
         pointer-event(e) => {
+            if e.kind == PointerEventKind.down { Tip.hide(); }
             // Excel: right-click the navigation buttons for a list of all sheets
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { Api.command("sheet-list"); }
         }
@@ -150,9 +197,10 @@ component SheetTabs inherits Rectangle {
     property <length> min-scroll: 140px;
     property <length> tw: max(root.min-tabs, min(State.tabs-w < 0 ? (root.width - root.nav-w) * 0.6 : State.tabs-w, root.width - root.nav-w - 8px - root.min-scroll));
     property <length> drag-start;
-    NavButton { x: 4px; y: 2px; glyph: "◀"; clicked => { Api.command("tabs-left"); } }
-    NavButton { x: 26px; y: 2px; glyph: "▶"; clicked => { Api.command("tabs-right"); } }
-    NavButton { x: 48px; y: 2px; glyph: "☰"; clicked => { Api.command("sheet-list"); } }
+    property <length> drag-x0;
+    NavButton { x: 4px; y: 2px; tip: "Scroll to the previous sheet"; glyph: "◀"; clicked => { Api.command("tabs-left"); } }
+    NavButton { x: 26px; y: 2px; tip: "Scroll to the next sheet"; glyph: "▶"; clicked => { Api.command("tabs-right"); } }
+    NavButton { x: 48px; y: 2px; tip: "All Sheets"; glyph: "☰"; clicked => { Api.command("sheet-list"); } }
     Rectangle {
         x: root.nav-w; width: root.tw; height: parent.height;
         clip: true;
@@ -161,18 +209,22 @@ component SheetTabs inherits Rectangle {
             for t[i] in State.tabs: Rectangle {
                 width: max(80px, lbl.preferred-width + 28px);
                 height: 28px;
-                background: t.active ? white : tta.has-hover ? #ececf2 : transparent;
+                // a coloured tab is filled with its colour; its name is drawn in black or white,
+                // whichever reads better on that colour
+                background: t.has-color ? (tta.has-hover && !t.active ? t.color.mix(Theme.panel, 0.82) : t.color)
+                    : t.active ? Theme.panel : tta.has-hover ? Theme.hover : transparent;
                 border-radius: 3px;
+                border-width: t.has-color && t.active ? 1px : 0;
+                border-color: t.text-color.with-alpha(0.55);
                 lbl := Text {
                     text: t.name;
                     font-size: 12px;
-                    color: t.active ? Theme.brand-dark : Theme.text;
-                    font-weight: t.active ? 600 : 400;
+                    color: t.has-color ? t.text-color : t.active ? Theme.brand-dark : Theme.text;
+                    font-weight: t.active ? 700 : 400;
                     horizontal-alignment: center; vertical-alignment: center;
                     visible: State.renaming-tab != t.index;
                 }
-                if t.active: Rectangle { x: 6px; width: parent.width - 12px; y: parent.height - 3px; height: 3px; background: t.has-color ? t.color : Theme.brand; border-radius: 1.5px; }
-                if !t.active && t.has-color: Rectangle { x: 6px; width: parent.width - 12px; y: parent.height - 4px; height: 4px; background: t.color; }
+                if t.active: Rectangle { x: 8px; width: parent.width - 16px; y: parent.height - 4px; height: 3px; background: t.has-color ? t.text-color : Theme.brand; border-radius: 1.5px; }
                 tta := TouchArea {
                     pointer-event(e) => {
                         if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
@@ -184,6 +236,7 @@ component SheetTabs inherits Rectangle {
                 }
                 ren := TextInput {
                     x: 6px; width: parent.width - 12px;
+                    color: t.has-color ? t.text-color : Theme.text;
                     visible: State.renaming-tab == t.index;
                     font-size: 12px; vertical-alignment: center; horizontal-alignment: center;
                     accepted => { Api.tab-rename(t.index, self.text); State.renaming-tab = -1; }
@@ -197,7 +250,7 @@ component SheetTabs inherits Rectangle {
                 width: 28px;
                 Rectangle { x: 4px; y: 4px; width: 20px; height: 20px; border-radius: 10px; background: pta.has-hover ? Theme.hover : transparent;
                     Text { text: "+"; font-size: 16px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; } }
-                pta := TouchArea { clicked => { Api.command("new-sheet"); } }
+                pta := TipArea { tip: "New Sheet (Shift+F11)"; tip-body: "Add a sheet to the workbook."; clicked => { Api.command("new-sheet"); } }
             }
         }
     }
@@ -205,20 +258,28 @@ component SheetTabs inherits Rectangle {
     Rectangle {
         x: root.nav-w + root.tw; width: 8px; height: parent.height;
         background: sta.has-hover || sta.pressed ? Theme.hover : transparent;
-        Text { text: "⋮"; font-size: 14px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+        Text { text: "⋮"; font-family: "DejaVu Sans"; font-size: 14px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
         sta := TouchArea {
             mouse-cursor: MouseCursor.col-resize;
             pointer-event(e) => {
-                if e.kind == PointerEventKind.down { root.drag-start = root.tw - self.mouse-x; }
+                // remember the tab width and the absolute pointer x at the start of the drag
+                if e.kind == PointerEventKind.down {
+                    root.drag-start = root.tw;
+                    root.drag-x0 = self.absolute-position.x + self.mouse-x;
+                }
             }
             moved => {
-                if self.pressed { State.tabs-w = max(root.min-tabs, min(root.drag-start + self.mouse-x + 0px, root.width - root.nav-w - 8px - root.min-scroll)); }
+                if self.pressed {
+                    State.tabs-w = max(root.min-tabs, min(root.drag-start + (self.absolute-position.x + self.mouse-x - root.drag-x0), root.width - root.nav-w - 8px - root.min-scroll));
+                }
             }
             double-clicked => { State.tabs-w = -1px; }
         }
     }
     XScrollBar {
-        x: root.nav-w + root.tw + 8px; width: root.width - self.x; height: parent.height;
+        // same 16px thickness as the vertical scroll bar
+        x: root.nav-w + root.tw + 8px; width: root.width - self.x - 16px;
+        y: (parent.height - 16px) / 2; height: 16px;
         vertical: false;
         value: State.hs-value; maximum: State.hs-max; page: State.hs-page;
         scrolled(v) => { Api.hscroll(v); }
@@ -233,6 +294,7 @@ component StatusBar inherits Rectangle {
         padding-left: 10px; padding-right: 10px; spacing: 16px;
         Text { text: State.mode; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
         Text { text: State.status; font-size: 11.5px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        if State.calc-pending: Text { text: "Calculate"; font-size: 11.5px; font-weight: 600; color: Theme.brand-dark; vertical-alignment: center; }
         Text { text: State.stats; font-size: 11.5px; color: Theme.text; vertical-alignment: center; }
         HorizontalLayout {
             spacing: 6px;
@@ -253,7 +315,7 @@ component StatusBar inherits Rectangle {
 }
 
 component Backstage inherits Rectangle {
-    background: white;
+    background: Theme.panel;
     TouchArea { }
     HorizontalLayout {
         Rectangle {
@@ -261,7 +323,7 @@ component Backstage inherits Rectangle {
             background: @linear-gradient(180deg, Theme.title-bg 0%, Theme.brand 100%);
             VerticalLayout {
                 padding-top: 10px; spacing: 2px; alignment: start;
-                for it in [{l: "←  Back", c: "backstage-close"}, {l: "New", c: "new"}, {l: "Open", c: "open"}, {l: "Save", c: "save"}, {l: "Save As", c: "save-as"}, {l: "Close", c: "close"}, {l: "Exit", c: "exit"}]: Rectangle {
+                for it in [{l: "←  Back", c: "backstage-close"}, {l: "New", c: "new"}, {l: "Open", c: "open"}, {l: "Save", c: "save"}, {l: "Save As", c: "save-as"}, {l: "Print", c: "print"}, {l: "Options", c: "options"}, {l: "Close", c: "close"}, {l: "Exit", c: "exit"}]: Rectangle {
                     height: 40px;
                     background: ita.has-hover ? #ffffff26 : transparent;
                     Text { x: 22px; text: it.l; color: white; font-size: 14px; vertical-alignment: center; }
@@ -278,7 +340,7 @@ component Backstage inherits Rectangle {
                 Rectangle {
                     width: 150px; height: 120px; border-width: 1px; border-color: bta.has-hover ? Theme.brand : Theme.border; border-radius: 6px;
                     VerticalLayout { padding: 10px; spacing: 6px;
-                        Rectangle { background: #f4f4f8; border-width: 1px; border-color: Theme.border;
+                        Rectangle { background: Theme.panel-alt; border-width: 1px; border-color: Theme.border;
                             Image { source: @image-url("../assets/tabula-256.png"); width: 40px; height: 40px; }
                         }
                         Text { text: "Blank workbook"; font-size: 12px; horizontal-alignment: center; }
@@ -311,7 +373,7 @@ component PopupMenu inherits Rectangle {
         y: min(State.menu-y, root.height - self.height - 4px);
         width: max(200px, lay.preferred-width);
         height: lay.preferred-height;
-        background: white;
+        background: Theme.panel;
         border-width: 1px; border-color: Theme.border; border-radius: 4px;
         drop-shadow-blur: 10px; drop-shadow-color: #00000035; drop-shadow-offset-y: 2px;
         TouchArea { }
@@ -322,11 +384,19 @@ component PopupMenu inherits Rectangle {
                 background: !m.separator && mta.has-hover ? Theme.hover : transparent;
                 border-radius: 3px;
                 if m.separator: Rectangle { y: 3px; height: 1px; background: Theme.border; }
-                if !m.separator: HorizontalLayout {
-                    padding-left: 8px; padding-right: 10px; spacing: 10px;
-                    Text { text: m.checked ? "✓" : ""; width: 12px; font-size: 12px; color: Theme.brand; vertical-alignment: center; }
-                    Text { text: m.label; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
-                    Text { text: m.shortcut; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                HorizontalLayout {
+                    visible: !m.separator;
+                    padding-left: 8px; padding-right: 14px; spacing: 10px;
+                    Rectangle {
+                        width: 18px;
+                        if m.checked: Rectangle {
+                            width: 18px; height: 18px; border-radius: 3px; background: Theme.brand-light;
+                            Icon { name: "check"; width: 13px; height: 13px; colorize: Theme.brand-dark; }
+                        }
+                        if !m.checked && m.icon != "": Icon { name: m.icon; width: 15px; height: 15px; }
+                    }
+                    Text { text: m.separator ? "" : m.label; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: self.preferred-width; }
+                    Text { text: m.shortcut; font-size: 11px; color: Theme.muted; vertical-alignment: center; min-width: self.preferred-width; }
                 }
                 mta := TouchArea { enabled: !m.separator; clicked => { State.menu-open = false; Api.menu-cmd(m.cmd); } }
             }
@@ -339,7 +409,7 @@ component PalettePopup inherits Rectangle {
     Rectangle {
         x: min(State.palette-x, root.width - 230px); y: min(State.palette-y, root.height - 230px);
         width: 220px; height: lay.preferred-height;
-        background: white;
+        background: Theme.panel;
         border-width: 1px; border-color: Theme.border; border-radius: 4px;
         drop-shadow-blur: 10px; drop-shadow-color: #00000035;
         TouchArea { }
@@ -347,7 +417,7 @@ component PalettePopup inherits Rectangle {
             padding: 8px; spacing: 6px;
             Rectangle {
                 height: 24px; background: nta.has-hover ? Theme.hover : transparent; border-radius: 3px;
-                Text { x: 6px; text: State.palette-target == "font" ? "Automatic" : "No Fill"; font-size: 12px; vertical-alignment: center; }
+                Text { x: 6px; text: State.palette-auto-text; font-size: 12px; vertical-alignment: center; }
                 nta := TouchArea { clicked => { State.palette-open = false; Api.pick-color(State.palette-target + ":none", #000000); } }
             }
             Swatches { picked(c) => { State.palette-open = false; Api.pick-color(State.palette-target, c); } }
@@ -363,13 +433,23 @@ export component AppWindow inherits Window {
     min-width: 640px;
     min-height: 420px;
     background: Theme.ribbon-bg;
-    default-font-family: "Segoe UI";
+    default-font-family: "Inter";
+    // the standard widgets (buttons, boxes, lists) follow the theme too
+    property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
     VerticalLayout {
         spacing: 0;
         TitleBar { }
         Ribbon { }
         if State.show-formula-bar: FormulaBar { }
-        Grid { vertical-stretch: 1; }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0;
+            Grid { horizontal-stretch: 1; }
+            if State.pivot-pane: PivotPane { width: 290px; }
+            if State.fmt-pane && State.chart-selected: FormatPane { width: 300px; }
+        }
         SheetTabs { }
         StatusBar { }
     }
@@ -390,6 +470,16 @@ export component AppWindow inherits Window {
     if State.dialog == "input": InputDialog { }
     if State.dialog == "function": FunctionDialog { }
     if State.dialog == "sheets": SheetListDialog { }
+    if State.dialog == "file": FileDialog { }
+    if State.dialog == "pivot-create": PivotCreateDialog { }
+    if State.dialog == "pivot-field": PivotFieldDialog { }
+    if State.dialog == "print": PrintDialog { }
+    if State.dialog == "links": LinksDialog { }
+    if State.dialog == "chart-filter": ChartFilterDialog { }
+    if State.dialog == "dv": ValidationDialog { }
+    if State.dialog == "dv-alert": ValidationAlert { }
+    if State.dialog == "settings": SettingsDialog { }
     if State.menu-open: PopupMenu { }
     if State.palette-open: PalettePopup { }
+    TooltipLayer { x: 0; y: 0; width: root.width; height: root.height; }
 }

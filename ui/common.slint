@@ -18,37 +18,56 @@ export struct CellVM {
 
 export struct HeaderVM { pos: length, size: length, label: string, selected: bool, index: int, filtered: bool }
 export struct LineVM { pos: length, len: length, thick: bool }
-export struct TabVM { name: string, active: bool, color: color, has-color: bool, index: int }
+export struct TabVM { name: string, active: bool, color: color, has-color: bool, index: int, text-color: color }
 export struct OutlineVM { x: length, y: length, w: length, h: length, kind: int, plus: bool, level: int, start: int, end: int }
-export struct MenuEntryVM { label: string, cmd: string, separator: bool, checked: bool, shortcut: string }
+export struct MenuEntryVM { label: string, cmd: string, separator: bool, checked: bool, shortcut: string, icon: string }
 export struct CheckItemVM { label: string, key: string, checked: bool }
 export struct SortLevelVM { col: int, ascending: bool }
 export struct RuleVM { text: string, range: string }
+export struct FileItemVM { name: string, is-dir: bool, size: string, modified: string }
 export struct TcColVM { header: string, selected: bool, cells: [string], chars: int }
+export struct ChartPathVM { d: string, fill: color, stroke: color, sw: length }
+export struct ChartTextVM { x: length, y: length, w: length, h: length, text: string, size: length, color: color, bold: bool, align: int, rot: float, wrap: bool }
+export struct ChartVM { index: int, x: length, y: length, w: length, h: length, selected: bool, paths: [ChartPathVM], texts: [ChartTextVM], sel-show: bool, sel-x: length, sel-y: length, sel-w: length, sel-h: length }
+export struct PivotFieldVM { label: string, checked: bool, col: int }
+export struct NoteVM { x: length, y: length, w: length, h: length, ax: length, ay: length, author: string, text: string, editing: bool }
+export struct RefBoxVM { x: length, y: length, w: length, h: length, color: color, handle: bool, tint: bool }
+export struct PagePrimVM { kind: int, x: length, y: length, w: length, h: length, fill: color, stroke: color, sw: length, text: string, size: length, bold: bool, italic: bool, family: string, d: string, rot: float, cw: length }
+export struct LinkRowVM { source: string, folder: string, status: string, count: int }
 export struct RectVM { show: bool, x: length, y: length, w: length, h: length }
 export struct PaneVM {
     show: bool, x: length, y: length, w: length, h: length, ox: length, oy: length, cw: length, ch: length,
-    sel: RectVM, act: RectVM, mq: RectVM, ghost: RectVM, handle: RectVM,
+    sel: RectVM, act: RectVM, mq: RectVM, ghost: RectVM, handle: RectVM, extra: [RectVM], marks: [RectVM], refs: [RefBoxVM],
     vlines: [LineVM], hlines: [LineVM],
 }
 
 export global Theme {
-    out property <color> brand: #5a4fcf;
-    out property <color> brand-dark: #3b3399;
-    out property <color> brand-light: #e9e7fb;
-    out property <color> title-bg: #3f3a8f;
-    out property <color> ribbon-bg: #f7f7f9;
-    out property <color> tabs-bg: #f7f7f9;
-    out property <color> border: #d6d6dc;
-    out property <color> header-bg: #f3f3f6;
-    out property <color> header-sel: #dcd8f7;
-    out property <color> header-text: #44444c;
-    out property <color> grid-line: #e1e1e6;
-    out property <color> text: #242424;
-    out property <color> muted: #6b6b73;
-    out property <color> hover: #e8e6f6;
-    out property <color> pressed: #d6d1f4;
-    out property <color> sel-fill: #5a4fcf1f;
+    // Set from Rust (Settings: light / dark / follow the desktop, and the accent colour).
+    in property <bool> dark;
+    in property <color> brand: #5a4fcf;
+    in property <color> brand-dark: #3b3399;
+    in property <color> brand-light: #e9e7fb;
+    in property <color> title-bg: #3f3a8f;
+    in property <color> title-text: #ffffff;
+    in property <color> ribbon-bg: #f7f7f9;
+    in property <color> tabs-bg: #f7f7f9;
+    in property <color> border: #d6d6dc;
+    in property <color> header-bg: #f3f3f6;
+    in property <color> header-sel: #dcd8f7;
+    in property <color> header-text: #44444c;
+    in property <color> grid-line: #e1e1e6;
+    in property <color> text: #242424;
+    in property <color> muted: #6b6b73;
+    in property <color> hover: #e8e6f6;
+    in property <color> pressed: #d6d1f4;
+    in property <color> sel-fill: #5a4fcf1f;
+    // surfaces: menus, dialogs, inputs, the ribbon body
+    in property <color> panel: #ffffff;
+    in property <color> panel-alt: #fafafc;
+    // the sheet itself
+    in property <color> cell-bg: #ffffff;
+    in property <color> freeze-line: #9b9ba3;
+    in property <color> scroll-bg: #f1f1f4;
     out property <length> font-ui: 12px;
 }
 
@@ -85,6 +104,21 @@ export global State {
     in-out property <bool> editing;
     in-out property <bool> edit-in-bar;
     in-out property <string> edit-text;
+    // the formula being edited with its references coloured
+    in property <styled-text> edit-styled;
+    in property <bool> edit-styled-on;
+    in property <int> edit-select-all-serial;
+    // data validation: input message, list arrow and invalid-data circles
+    in property <bool> dv-tip-show;
+    in property <string> dv-tip-title;
+    in property <string> dv-tip-msg;
+    in property <length> dv-tip-x;
+    in property <length> dv-tip-y;
+    in property <bool> dv-arrow-show;
+    in property <length> dv-arrow-x;
+    in property <length> dv-arrow-y;
+    in property <length> dv-arrow-h;
+    in property <[RectVM]> dv-circles;
     in property <length> edit-x; in property <length> edit-y; in property <length> edit-w; in property <length> edit-h;
     in property <string> edit-family: "Carlito";
     in property <length> edit-size: 14.6px;
@@ -142,6 +176,30 @@ export global State {
     in property <length> palette-x; in property <length> palette-y;
     // dialogs
     in-out property <string> dialog;
+    // charts (scrolling area / frozen area) and contextual ribbon tabs
+    in property <[ChartVM]> charts-s;
+    in property <[ChartVM]> charts-f;
+    in property <bool> chart-selected;
+    in property <bool> calc-pending;
+    in property <[NoteVM]> notes;
+    in-out property <string> note-text;
+    in property <bool> manual-calc;
+    in property <bool> show-all-notes;
+    in property <bool> has-note;
+    in property <bool> pl-gridlines;
+    in property <bool> pl-headings;
+    in property <string> chart-el-name;
+    in property <bool> fmt-pane;
+    in property <string> palette-auto-text: "No Fill";
+    in property <bool> pivot-active;
+    // PivotTable Fields pane
+    in property <bool> pivot-pane;
+    in property <string> pivot-name;
+    in property <[PivotFieldVM]> pf-fields;
+    in property <[string]> pf-filters;
+    in property <[string]> pf-cols;
+    in property <[string]> pf-rows;
+    in property <[string]> pf-values;
 }
 
 export global Api {
@@ -175,6 +233,16 @@ export global Api {
     callback zoom(int);
     callback open-menu(string, length, length);
     callback open-palette(string, length, length);
+    callback chart-select(int);
+    // chart index, position inside the chart, double-click
+    callback chart-click(int, length, length, bool);
+    callback fmt-set(string, string);
+    callback grid-hover(length, length);
+    callback chart-move(int, length, length);
+    callback chart-resize(int, length, length, length, length);
+    callback pivot-check(int, bool);
+    // source area (-1 field list), source index (or field column), destination area (-1 remove), y within the area
+    callback pivot-drop(int, int, int, length);
 }
 
 // ---------------------------------------------------------------------------
@@ -229,16 +297,74 @@ export component Icon inherits Image {
         name == "fill-down" ? @image-url("icons/fill-down.svg") :
         name == "sheet" ? @image-url("icons/sheet.svg") :
         name == "chevron-down" ? @image-url("icons/chevron-down.svg") :
+        name == "chevron-left" ? @image-url("icons/chevron-left.svg") :
+        name == "validation" ? @image-url("icons/validation.svg") :
+        name == "circle-invalid" ? @image-url("icons/circle-invalid.svg") :
+        name == "chevron-right" ? @image-url("icons/chevron-right.svg") :
         name == "func" ? @image-url("icons/func.svg") :
         name == "close" ? @image-url("icons/close.svg") :
         name == "check" ? @image-url("icons/check.svg") :
         name == "exit" ? @image-url("icons/exit.svg") :
         name == "width" ? @image-url("icons/width.svg") :
         name == "manage" ? @image-url("icons/manage.svg") :
+        name == "calc-options" ? @image-url("icons/calc-options.svg") :
+        name == "comment-new" ? @image-url("icons/comment-new.svg") :
+        name == "comment-edit" ? @image-url("icons/comment-edit.svg") :
+        name == "comment-delete" ? @image-url("icons/comment-delete.svg") :
+        name == "comment-show" ? @image-url("icons/comment-show.svg") :
+        name == "comment-prev" ? @image-url("icons/comment-prev.svg") :
+        name == "comment-next" ? @image-url("icons/comment-next.svg") :
+        name == "links" ? @image-url("icons/links.svg") :
+        name == "break-link" ? @image-url("icons/break-link.svg") :
+        name == "print" ? @image-url("icons/print.svg") :
+        name == "print-area" ? @image-url("icons/print-area.svg") :
+        name == "page-setup" ? @image-url("icons/page-setup.svg") :
+        name == "chart-filter" ? @image-url("icons/chart-filter.svg") :
+        name == "range-pick" ? @image-url("icons/range-pick.svg") :
+        name == "note" ? @image-url("icons/note.svg") :
+        name == "preview" ? @image-url("icons/preview.svg") :
+        name == "pivot" ? @image-url("icons/pivot.svg") :
+        name == "chart-column" ? @image-url("icons/chart-column.svg") :
+        name == "chart-bar" ? @image-url("icons/chart-bar.svg") :
+        name == "chart-line" ? @image-url("icons/chart-line.svg") :
+        name == "chart-pie" ? @image-url("icons/chart-pie.svg") :
+        name == "chart-area" ? @image-url("icons/chart-area.svg") :
+        name == "chart-scatter" ? @image-url("icons/chart-scatter.svg") :
+        name == "refresh" ? @image-url("icons/refresh.svg") :
+        name == "switch-rc" ? @image-url("icons/switch-rc.svg") :
+        name == "select-data" ? @image-url("icons/select-data.svg") :
+        name == "chart-type" ? @image-url("icons/chart-type.svg") :
+        name == "colours" ? @image-url("icons/colours.svg") :
+        name == "add-element" ? @image-url("icons/add-element.svg") :
+        name == "field-list" ? @image-url("icons/field-list.svg") :
+        name == "totals" ? @image-url("icons/totals.svg") :
+        name == "subtotals" ? @image-url("icons/subtotals.svg") :
+        name == "layout" ? @image-url("icons/layout.svg") :
+        name == "details" ? @image-url("icons/details.svg") :
         @image-url("icons/sheet.svg");
 }
 
 // Large ribbon button (icon above label)
+
+// Tooltips: buttons report hover here; the app shows the tip after a short delay.
+export global Tip {
+    in-out property <string> title;
+    in-out property <string> body;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <bool> armed;
+    in-out property <bool> shown;
+    public function enter(t: string, b: string, x: length, y: length) {
+        if t == "" && b == "" { return; }
+        // moving straight from one button to the next shows the new tip at once
+        self.title = t; self.body = b; self.x = x; self.y = y; self.armed = true;
+    }
+    public function leave(t: string) {
+        if self.title == t { self.armed = false; self.shown = false; }
+    }
+    public function hide() { self.armed = false; self.shown = false; }
+}
+
 export component BigButton inherits Rectangle {
     in property <string> icon;
     in property <string> glyph;
@@ -247,6 +373,7 @@ export component BigButton inherits Rectangle {
     in property <bool> active;
     in property <bool> enabled: true;
     in property <string> tip;
+    in property <string> tip-body;
     in property <bool> split;
     callback clicked(length, length);
     callback drop(length, length);
@@ -262,13 +389,15 @@ export component BigButton inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             if root.glyph == "": Icon { name: root.icon; width: 26px; height: 26px; }
-            if root.glyph != "": Text { text: root.glyph; font-size: 20px; font-weight: 700; color: Theme.brand-dark; width: 26px; height: 26px; horizontal-alignment: center; vertical-alignment: center; }
+            if root.glyph != "": Text { text: root.glyph; font-family: "DejaVu Sans"; font-size: 20px; font-weight: 700; color: Theme.brand-dark; width: 26px; height: 26px; horizontal-alignment: center; vertical-alignment: center; }
         }
-        lbl := Text { text: root.label + (root.dropdown ? " ▾" : ""); font-size: 11px; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
+        lbl := Text { text: root.label + (root.dropdown ? " ⌄" : ""); font-size: 11px; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
     }
     ta := TouchArea {
         enabled: root.enabled;
+        changed has-hover => { if self.has-hover { Tip.enter(root.tip != "" ? root.tip : root.label, root.tip-body, self.absolute-position.x, self.absolute-position.y + root.height + 2px); } else { Tip.leave(root.tip != "" ? root.tip : root.label); } }
         clicked => {
+            Tip.hide();
             if root.dropdown && (!root.split || self.mouse-y > 36px) {
                 root.drop(root.absolute-position.x, root.absolute-position.y + root.height);
             } else {
@@ -282,17 +411,22 @@ export component BigButton inherits Rectangle {
 // Combo-like dropdown field that opens a Rust-driven menu
 export component ComboLike inherits Rectangle {
     in property <string> value;
+    in property <string> tip;
+    in property <string> tip-body;
     callback clicked(length, length);
     height: 24px;
-    background: white;
+    background: Theme.panel;
     border-width: 1px; border-color: ta.has-hover ? Theme.brand : Theme.border;
     border-radius: 3px;
     HorizontalLayout {
         padding-left: 6px; padding-right: 4px;
         Text { text: root.value; font-size: 11.5px; vertical-alignment: center; color: Theme.text; horizontal-stretch: 1; overflow: elide; }
-        Text { text: "▾"; font-size: 10px; vertical-alignment: center; color: Theme.muted; }
+        Text { text: "▾"; font-family: "DejaVu Sans"; font-size: 10px; vertical-alignment: center; color: Theme.muted; }
     }
-    ta := TouchArea { clicked => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); } }
+    ta := TouchArea {
+        changed has-hover => { if self.has-hover { Tip.enter(root.tip, root.tip-body, self.absolute-position.x, self.absolute-position.y + root.height + 2px); } else { Tip.leave(root.tip); } }
+        clicked => { Tip.hide(); root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); }
+    }
 }
 
 // Small ribbon button (icon, optional label)
@@ -305,10 +439,13 @@ export component SmallButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> glyph-bold;
     in property <bool> glyph-italic;
+    in property <string> glyph-font: "Liberation Serif";
     in property <bool> glyph-underline;
     in property <bool> glyph-strike;
     in property <length> glyph-size: 14px;
     in property <color> swatch: transparent;
+    in property <string> tip;
+    in property <string> tip-body;
     callback clicked(length, length);
     callback drop-clicked(length, length);
     height: 24px;
@@ -325,18 +462,20 @@ export component SmallButton inherits Rectangle {
             if root.glyph == "" && root.icon != "": Icon { name: root.icon; }
             if root.glyph != "": Rectangle {
                 width: max(16px, g.preferred-width); height: 18px;
-                g := Text { text: root.glyph; font-size: root.glyph-size; y: (18px - self.preferred-height) / 2; font-weight: root.glyph-bold ? 800 : 500; font-italic: root.glyph-italic; color: Theme.text; font-family: "serif"; }
+                g := Text { text: root.glyph; font-size: root.glyph-size; y: (18px - self.preferred-height) / 2; font-weight: root.glyph-bold ? 800 : 500; font-italic: root.glyph-italic; color: Theme.text; font-family: root.glyph-font; }
                 if root.glyph-underline: Rectangle { y: 16px; height: 1px; width: g.preferred-width; background: Theme.text; }
                 if root.glyph-strike: Rectangle { y: 9px; height: 1px; width: g.preferred-width; background: Theme.text; }
             }
             if root.swatch != transparent: Rectangle { height: 3px; background: root.swatch; }
         }
         if root.label != "": Text { text: root.label; font-size: 11.5px; vertical-alignment: center; color: Theme.text; }
-        if root.dropdown: Text { text: "▾"; font-size: 10px; vertical-alignment: center; color: Theme.muted; }
+        if root.dropdown: Text { text: "▾"; font-family: "DejaVu Sans"; font-size: 10px; vertical-alignment: center; color: Theme.muted; }
     }
     ta := TouchArea {
         enabled: root.enabled;
+        changed has-hover => { if self.has-hover { Tip.enter(root.tip != "" ? root.tip : root.label, root.tip-body, self.absolute-position.x, self.absolute-position.y + root.height + 2px); } else { Tip.leave(root.tip != "" ? root.tip : root.label); } }
         clicked => {
+            Tip.hide();
             if root.dropdown && self.mouse-x > root.width - 12px {
                 root.drop-clicked(root.absolute-position.x, root.absolute-position.y + root.height);
             } else {
@@ -379,7 +518,7 @@ export component XScrollBar inherits Rectangle {
     property <length> thumb-pos: 16px + (track - thumb) * min(1, value / max(1, maximum));
     property <float> drag-start-value;
     property <length> drag-start-pos;
-    background: #f1f1f4;
+    background: Theme.scroll-bg;
     // arrows
     Rectangle {
         x: 0; y: 0;
@@ -441,7 +580,7 @@ export component DialogFrame inherits Rectangle {
         x: (parent.width - root.panel-width) / 2;
         y: max(20px, (parent.height - root.panel-height) / 2);
         width: root.panel-width; height: root.panel-height;
-        background: white;
+        background: Theme.panel;
         border-radius: 8px;
         border-width: 1px; border-color: Theme.border;
         drop-shadow-blur: 18px; drop-shadow-color: #00000050; drop-shadow-offset-y: 4px;
@@ -463,6 +602,34 @@ export component DialogFrame inherits Rectangle {
                 vertical-stretch: 1;
                 @children
             }
+        }
+    }
+}
+
+// A TouchArea that shows a tooltip.
+export component TipArea inherits TouchArea {
+    in property <string> tip;
+    in property <string> tip-body;
+    changed has-hover => { if self.has-hover { Tip.enter(root.tip, root.tip-body, self.absolute-position.x, self.absolute-position.y + root.height + 2px); } else { Tip.leave(root.tip); } }
+    pointer-event(e) => { if e.kind == PointerEventKind.down { Tip.hide(); } }
+}
+
+// The tooltip itself (placed last in the window so it draws on top).
+export component TooltipLayer inherits Rectangle {
+    Timer { interval: 650ms; running: Tip.armed && !Tip.shown; triggered => { Tip.shown = true; } }
+    if Tip.shown && Tip.armed: box := Rectangle {
+        property <length> w: min(300px, max(t1.preferred-width, Tip.body == "" ? 0px : 220px) + 16px);
+        x: max(4px, min(Tip.x, root.width - self.w - 6px));
+        y: Tip.y + self.height > root.height - 4px ? Tip.y - self.height - 34px : Tip.y;
+        width: self.w;
+        height: lay.preferred-height;
+        background: Theme.panel;
+        border-width: 1px; border-color: Theme.border; border-radius: 3px;
+        drop-shadow-blur: 6px; drop-shadow-color: #00000035; drop-shadow-offset-y: 2px;
+        lay := VerticalLayout {
+            padding: 7px; padding-left: 8px; padding-right: 8px; spacing: 4px;
+            t1 := Text { text: Tip.title; font-size: 11.5px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+            if Tip.body != "": Text { text: Tip.body; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
         }
     }
 }

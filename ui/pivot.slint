@@ -1,0 +1,238 @@
+// PivotTable Fields pane: field list plus the Filters / Columns / Rows / Values areas, with
+// drag and drop between them (drop outside the areas to remove a field).
+import { ScrollView } from "std-widgets.slint";
+import { Theme, State, Api, Icon, PivotFieldVM } from "common.slint";
+
+component AreaBox inherits Rectangle {
+    in property <string> title;
+    in property <string> glyph;
+    in property <int> area;
+    in property <[string]> items;
+    in property <bool> drop-hint;
+    callback start-drag(int, string, length, length);
+    callback drag-to(length, length);
+    callback drop-at(length, length);
+    callback chip-menu(int, length, length);
+    horizontal-stretch: 1;
+    preferred-width: 100px;
+    min-width: 60px;
+    VerticalLayout {
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 5px; height: 18px;
+            Text { text: root.glyph; font-family: "DejaVu Sans"; font-size: 11px; color: Theme.muted; vertical-alignment: center; width: 12px; }
+            Text { text: root.title; font-size: 11.5px; color: Theme.text; vertical-alignment: center; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: root.drop-hint ? Theme.sel-fill : Theme.panel-alt;
+            border-width: 1px; border-color: root.drop-hint ? Theme.brand : Theme.border; border-radius: 3px;
+            clip: true;
+            VerticalLayout {
+                padding: 3px; spacing: 2px; alignment: start;
+                for it[i] in root.items: Rectangle {
+                    height: 22px;
+                    background: cta.has-hover ? Theme.hover : Theme.panel;
+                    border-width: 1px; border-color: Theme.border; border-radius: 3px;
+                    HorizontalLayout {
+                        padding-left: 6px; padding-right: 4px;
+                        Text { text: it; font-size: 11.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: "▾"; font-family: "DejaVu Sans"; font-size: 10px; color: Theme.muted; vertical-alignment: center; }
+                    }
+                    property <length> px;
+                    property <length> py;
+                    property <bool> dragging;
+                    cta := TouchArea {
+                        mouse-cursor: parent.dragging ? MouseCursor.grabbing : MouseCursor.default;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                parent.px = self.absolute-position.x + self.mouse-x;
+                                parent.py = self.absolute-position.y + self.mouse-y;
+                                parent.dragging = false;
+                            }
+                            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                                if parent.dragging {
+                                    root.drop-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                } else {
+                                    root.chip-menu(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                }
+                                parent.dragging = false;
+                            }
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                                root.chip-menu(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                        moved => {
+                            if self.pressed {
+                                let ax = self.absolute-position.x + self.mouse-x;
+                                let ay = self.absolute-position.y + self.mouse-y;
+                                if !parent.dragging && (abs(ax - parent.px) > 4px || abs(ay - parent.py) > 4px) {
+                                    parent.dragging = true;
+                                    root.start-drag(i, it, ax, ay);
+                                }
+                                if parent.dragging { root.drag-to(ax, ay); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PivotPane inherits Rectangle {
+    background: Theme.panel;
+    // drag state
+    property <bool> dragging;
+    property <string> drag-label;
+    property <int> drag-area: -1;   // -1 = field list
+    property <int> drag-index;      // area index, or the field's column when dragging from the list
+    property <length> drag-x;
+    property <length> drag-y;
+
+    function inside(ax: length, ay: length, bx: length, by: length, bw: length, bh: length) -> bool {
+        return ax >= bx && ax < bx + bw && ay >= by && ay < by + bh;
+    }
+    function target(ax: length, ay: length) -> int {
+        if root.inside(ax, ay, fbox.absolute-position.x, fbox.absolute-position.y, fbox.width, fbox.height) { return 0; }
+        if root.inside(ax, ay, cbox.absolute-position.x, cbox.absolute-position.y, cbox.width, cbox.height) { return 1; }
+        if root.inside(ax, ay, rbox.absolute-position.x, rbox.absolute-position.y, rbox.width, rbox.height) { return 2; }
+        if root.inside(ax, ay, vbox.absolute-position.x, vbox.absolute-position.y, vbox.width, vbox.height) { return 3; }
+        return -1;
+    }
+    function rel-y(t: int, ay: length) -> length {
+        return t == 0 ? ay - fbox.absolute-position.y : t == 1 ? ay - cbox.absolute-position.y : t == 2 ? ay - rbox.absolute-position.y : ay - vbox.absolute-position.y;
+    }
+    function begin-drag(area: int, idx: int, label: string, ax: length, ay: length) {
+        root.dragging = true;
+        root.drag-area = area;
+        root.drag-index = idx;
+        root.drag-label = label;
+        root.move-to(ax, ay);
+    }
+    function move-to(ax: length, ay: length) {
+        root.drag-x = ax - root.absolute-position.x;
+        root.drag-y = ay - root.absolute-position.y;
+    }
+    function drop(ax: length, ay: length) {
+        let t = root.target(ax, ay);
+        root.dragging = false;
+        if t >= 0 {
+            Api.pivot-drop(root.drag-area, root.drag-index, t, root.rel-y(t, ay));
+        } else if root.drag-area >= 0 {
+            // dragged out of the areas: remove the field
+            Api.pivot-drop(root.drag-area, root.drag-index, -1, 0);
+        }
+    }
+    property <int> hover-target: root.dragging ? root.target(root.drag-x + root.absolute-position.x, root.drag-y + root.absolute-position.y) : -2;
+
+    Rectangle { x: 0; width: 1px; background: Theme.border; }
+    VerticalLayout {
+        padding: 10px; padding-left: 12px; spacing: 6px;
+        HorizontalLayout {
+            height: 24px;
+            Text { text: "PivotTable Fields"; font-size: 15px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+            Rectangle {
+                width: 24px;
+                background: xta.has-hover ? Theme.hover : transparent; border-radius: 3px;
+                Icon { name: "close"; width: 12px; height: 12px; }
+                xta := TouchArea { clicked => { Api.command("pivot-field-list"); } }
+            }
+        }
+        Text { text: "Choose fields to add to report:"; font-size: 11.5px; color: Theme.muted; }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 90px;
+            border-width: 1px; border-color: Theme.border; border-radius: 3px;
+            ScrollView {
+                VerticalLayout {
+                    padding: 3px; spacing: 0; alignment: start;
+                    for f in State.pf-fields: Rectangle {
+                        height: 24px;
+                        background: fta.has-hover ? Theme.hover : transparent;
+                        property <length> px;
+                        property <length> py;
+                        property <bool> moved-far;
+                        HorizontalLayout {
+                            padding-left: 6px; spacing: 7px;
+                            Rectangle {
+                                width: 14px; height: 14px; y: 5px;
+                                border-width: 1px; border-radius: 2px;
+                                border-color: f.checked ? Theme.brand : #8a8a94;
+                                background: f.checked ? Theme.brand : Theme.panel;
+                                if f.checked: Icon { name: "check"; width: 12px; height: 12px; x: 1px; y: 1px; colorize: white; }
+                            }
+                            Text { text: f.label; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; font-weight: f.checked ? 600 : 400; }
+                        }
+                        fta := TouchArea {
+                            pointer-event(e) => {
+                                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                    parent.px = self.absolute-position.x + self.mouse-x;
+                                    parent.py = self.absolute-position.y + self.mouse-y;
+                                    parent.moved-far = false;
+                                }
+                                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                                    if parent.moved-far {
+                                        root.drop(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    } else {
+                                        Api.pivot-check(f.col, !f.checked);
+                                    }
+                                    parent.moved-far = false;
+                                }
+                                if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                                    Api.open-menu("pivot-field:" + f.col, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                }
+                            }
+                            moved => {
+                                if self.pressed {
+                                    let ax = self.absolute-position.x + self.mouse-x;
+                                    let ay = self.absolute-position.y + self.mouse-y;
+                                    if !parent.moved-far && (abs(ax - parent.px) > 4px || abs(ay - parent.py) > 4px) {
+                                        parent.moved-far = true;
+                                        root.begin-drag(-1, f.col, f.label, ax, ay);
+                                    }
+                                    if parent.moved-far { root.move-to(ax, ay); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text { text: "Drag fields between areas below:"; font-size: 11.5px; color: Theme.muted; }
+        HorizontalLayout {
+            spacing: 8px; height: 132px;
+            fbox := AreaBox {
+                title: "Filters"; glyph: "▼"; area: 0; items: State.pf-filters; drop-hint: root.hover-target == 0;
+                start-drag(i, l, x, y) => { root.begin-drag(0, i, l, x, y); } drag-to(x, y) => { root.move-to(x, y); } drop-at(x, y) => { root.drop(x, y); }
+                chip-menu(i, x, y) => { Api.open-menu("pivot-chip:0:" + i, x, y); }
+            }
+            cbox := AreaBox {
+                title: "Columns"; glyph: "|||"; area: 1; items: State.pf-cols; drop-hint: root.hover-target == 1;
+                start-drag(i, l, x, y) => { root.begin-drag(1, i, l, x, y); } drag-to(x, y) => { root.move-to(x, y); } drop-at(x, y) => { root.drop(x, y); }
+                chip-menu(i, x, y) => { Api.open-menu("pivot-chip:1:" + i, x, y); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px; height: 132px;
+            rbox := AreaBox {
+                title: "Rows"; glyph: "☰"; area: 2; items: State.pf-rows; drop-hint: root.hover-target == 2;
+                start-drag(i, l, x, y) => { root.begin-drag(2, i, l, x, y); } drag-to(x, y) => { root.move-to(x, y); } drop-at(x, y) => { root.drop(x, y); }
+                chip-menu(i, x, y) => { Api.open-menu("pivot-chip:2:" + i, x, y); }
+            }
+            vbox := AreaBox {
+                title: "Values"; glyph: "Σ"; area: 3; items: State.pf-values; drop-hint: root.hover-target == 3;
+                start-drag(i, l, x, y) => { root.begin-drag(3, i, l, x, y); } drag-to(x, y) => { root.move-to(x, y); } drop-at(x, y) => { root.drop(x, y); }
+                chip-menu(i, x, y) => { Api.open-menu("pivot-chip:3:" + i, x, y); }
+            }
+        }
+    }
+    if root.dragging: Rectangle {
+        x: root.drag-x + 8px; y: root.drag-y - 10px;
+        width: dl.preferred-width + 16px; height: 22px;
+        background: Theme.panel; opacity: 0.92;
+        border-width: 1px; border-color: Theme.brand; border-radius: 3px;
+        drop-shadow-blur: 6px; drop-shadow-color: #00000030;
+        dl := Text { text: root.drag-label; font-size: 11.5px; vertical-alignment: center; horizontal-alignment: center; }
+    }
+}
