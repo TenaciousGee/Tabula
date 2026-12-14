@@ -6,6 +6,10 @@ with Excel's grid, ribbon layout, keyboard shortcuts and formula behaviour.
 
 ![icon](assets/tabula-128.png)
 
+![Tabula with dark theme enabled plus white sheet](docs/dark_theme_alt.png)
+
+![Tabula with dark theme](docs/dark_theme.png)
+
 ## Install
 
 ```bash
