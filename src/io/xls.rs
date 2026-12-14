@@ -449,6 +449,18 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         if !sh.cond_formats.is_empty() {
             warnings.push(format!("Conditional formatting on '{}' is not saved in .xls by Tabula.", sh.name));
         }
+        if !sh.validations.is_empty() {
+            warnings.push(format!("Data validation on '{}' is not saved in .xls by Tabula. Save as .xlsx to keep it.", sh.name));
+        }
+        if !sh.comments.is_empty() {
+            warnings.push(format!("Notes on '{}' are not saved in .xls by Tabula. Save as .xlsx to keep them.", sh.name));
+        }
+        if !sh.charts.is_empty() {
+            warnings.push(format!("Charts on '{}' are not saved in .xls by Tabula. Save as .xlsx to keep them.", sh.name));
+        }
+        if !sh.pivots.is_empty() {
+            warnings.push(format!("PivotTables on '{}' are saved as plain values in .xls.", sh.name));
+        }
         s.rec(0x000A, &[]);
         out.extend_from_slice(&s.0);
     }

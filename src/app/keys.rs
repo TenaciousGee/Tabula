@@ -43,6 +43,20 @@ impl App {
         if !dialog.is_empty() {
             return self.dialog_key(&dialog, t, m);
         }
+        if self.ref_pick.is_some() && key_is(t, Key::Escape) {
+            self.ref_pick = None;
+            self.status.clear();
+            self.refresh();
+            return true;
+        }
+        if self.note_edit.is_some() && key_is(t, Key::Escape) {
+            self.note_commit();
+            self.refresh();
+            return true;
+        }
+        if let Some(h) = self.chart_key(t, m.ctrl) {
+            return h;
+        }
         // Key tips (Alt sequences)
         if key_is(t, Key::Alt) {
             self.alt_down_clean = true;
@@ -83,6 +97,11 @@ impl App {
                     } else if dc == -1 {
                         self.command("ungroup");
                     }
+                    return true;
+                }
+                if m.alt && dr == 1 && self.cursor_list().is_some() {
+                    // Alt+Down on a cell with a validation list opens the list
+                    self.open_validation_list();
                     return true;
                 }
                 if m.alt && dr == 1 {
@@ -182,9 +201,21 @@ impl App {
             (Key::F1, "f1"),
         ];
         for (k, name) in fkeys {
+            if key_is(t, k) && m.alt {
+                match (name, ctrl) {
+                    ("f1", false) => self.command("chart-quick"),
+                    ("f5", false) => self.command("pivot-refresh"),
+                    ("f5", true) => self.command("pivot-refresh-all"),
+                    ("f9", true) => self.command("calculate-full"),
+                    _ => {}
+                }
+                return true;
+            }
             if key_is(t, k) {
                 match (name, ctrl, shift) {
                     ("f2", false, false) => self.begin_edit(EditMode::Edit, None),
+                    ("f2", false, true) => self.command("note-new"),
+                    ("f2", true, false) => self.command("print-preview"),
                     ("f4", true, _) => self.command("close"),
                     ("f4", false, true) => self.command("find-next"),
                     ("f4", false, false) => {
@@ -194,8 +225,10 @@ impl App {
                     }
                     ("f5", false, false) => self.command("goto"),
                     ("f5", false, true) => self.command("find"),
+                    ("f9", _, true) => self.command("calculate-sheet"),
                     ("f9", _, _) => self.command("calculate"),
                     ("f11", _, true) => self.command("new-sheet"),
+                    ("f11", false, false) => self.command("chart-sheet"),
                     ("f12", _, _) => self.command("save-as"),
                     ("f3", false, true) => self.command("insert-function"),
                     ("f1", true, _) => self.command("toggle-ribbon"),
@@ -502,11 +535,14 @@ impl App {
                 "insert-cells" => "insert-ok",
                 "delete-cells" => "delete-ok",
                 "input" => "input-ok",
+                "pivot-create" => "pc-ok",
+                "pivot-field" => "pf-ok",
                 "message" => "msg-ok",
                 "find" => "find-next",
                 "function" => "fn-ok",
                 "filter" => "flt-ok",
                 "sheets" => "sheets-ok",
+                "file" => "fd-ok",
                 _ => "",
             };
             if !ok.is_empty() {
@@ -670,6 +706,10 @@ impl App {
     }
 
     pub fn begin_edit_at(&mut self, mode: EditMode, initial: Option<String>, in_bar: bool) {
+        if self.pivot_blocks_edit() {
+            self.refresh();
+            return;
+        }
         let si = self.wb.active;
         let (r, c) = self.cursor();
         self.ensure_visible(r, c);
@@ -711,8 +751,9 @@ impl App {
         }
         self.checkpoint();
         if fill_selection {
-            let sel = self.sel();
-            tabula::ops::fill_input(&mut self.wb, e.sheet, sel, &text, (e.r, e.c));
+            for sel in self.sel_areas() {
+                tabula::ops::fill_input(&mut self.wb, e.sheet, sel, &text, (e.r, e.c));
+            }
         } else {
             self.wb.set_input(e.sheet, e.r, e.c, &text);
             // Excel turns on wrap when the text contains a line break
@@ -722,6 +763,21 @@ impl App {
         }
         self.wb.active = e.sheet;
         self.after_change();
+        if self.wb.manual_calc {
+            // Manual calculation: a new formula still shows its own result, as in Excel
+            let cells: Vec<(u32, u32)> = if fill_selection { self.sel_areas().iter().flat_map(|a| (a.r1..=a.r2).flat_map(move |r| (a.c1..=a.c2).map(move |c| (r, c)))).take(100_000).collect() } else { vec![(e.r, e.c)] };
+            for (r, c) in cells {
+                self.wb.calc_cell(e.sheet, r, c);
+            }
+        }
+        // a formula linking to another workbook reads its value from that file straight away
+        if text.starts_with('=') && tabula::links::has_external(&text) {
+            for l in tabula::links::list(&self.wb) {
+                if l.cells.contains(&(e.sheet, e.r, e.c)) && tabula::links::status(&self.wb, &l) == "OK" {
+                    let _ = tabula::links::update_values(&mut self.wb, &l);
+                }
+            }
+        }
         if !fill_selection {
             self.widen_for_numbers(e.r, e.r, e.c, e.c);
         }
@@ -733,7 +789,12 @@ impl App {
             self.cycle_in_selection(dr, dc);
         }
         self.focus_grid();
+        self.recheck_circles();
         self.refresh();
+        // data validation: an entry that breaks the cell's rule brings up its alert
+        if !fill_selection {
+            self.validate_entry(e.sheet, e.r, e.c, &text, e.in_bar);
+        }
     }
 
     pub fn cancel_edit(&mut self) {
@@ -777,6 +838,7 @@ impl App {
     /// Recalculate and re-apply filters after a data change.
     pub fn after_change(&mut self) {
         self.wb.recalc();
+        self.recheck_circles();
         self.wb.dirty = true;
         self.marquee = self.marquee && self.clip.as_ref().map(|c| !c.cut).unwrap_or(false);
     }
@@ -894,6 +956,12 @@ impl App {
         if let Some(e) = self.edit.as_mut() {
             e.point = None;
         }
+        // recolour references and their outlines as the formula changes
+        let was = !self.formula_refs.is_empty();
+        self.update_formula_highlight();
+        if was || !self.formula_refs.is_empty() {
+            self.render_grid();
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -901,6 +969,39 @@ impl App {
     // -----------------------------------------------------------------------
     pub fn grid_pointer(&mut self, kind: &str, x: f32, y: f32, shift: bool, ctrl: bool) {
         let (Some(r), Some(c)) = (self.layout.row_at(y), self.layout.col_at(x)) else { return };
+        if kind == "up" {
+            self.adding_area = false;
+        }
+        if matches!(kind, "down" | "right") && self.note_edit.is_some() {
+            self.note_commit();
+        }
+        // chart data ranges: drag a range's corner handle, or pick a range for the Format pane
+        if kind == "down" && self.sel_chart.is_some() && self.ref_pick.is_none() {
+            if let Some(b) = self.ref_handle_at(x, y) {
+                self.checkpoint();
+                self.drag = Drag::RefResize { series: b.series, which: b.which, r1: b.range.r1, c1: b.range.c1 };
+                return;
+            }
+        }
+        if let Drag::RefResize { series, which, r1, c1 } = self.drag {
+            match kind {
+                "move" => {
+                    self.ref_drag_to(series, which, r1, c1, r, c);
+                    self.refresh();
+                }
+                "up" => {
+                    self.drag = Drag::None;
+                    self.after_change();
+                    self.refresh();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if matches!(kind, "down" | "right") && self.sel_chart.is_some() && self.ref_pick.is_none() {
+            self.sel_chart = None;
+            self.refresh();
+        }
         match kind {
             "down" if self.edit.is_none() && self.painter.is_none() && matches!(self.hover_kind(x, y), 1 | 3) => {
                 let hk = self.hover_kind(x, y);
@@ -957,7 +1058,9 @@ impl App {
                     }
                     self.commit_edit(0, 0, false);
                 }
-                let _ = ctrl;
+                if ctrl && !shift {
+                    self.begin_area();
+                }
                 if shift {
                     self.wb.sheet_mut().sel_end = (r, c);
                 } else {
@@ -1068,14 +1171,18 @@ impl App {
             }
             "double" => {
                 self.drag = Drag::None;
+                if self.edit.is_none() && self.pivot_at(self.wb.active, r, c).is_some() {
+                    self.select_cell(r, c);
+                    self.command("pivot-details");
+                    return;
+                }
                 if self.edit.is_none() {
                     self.select_cell(r, c);
                     self.begin_edit(EditMode::Edit, None);
                 }
             }
             "right" => {
-                let sel = self.sel();
-                if !sel.contains(r, c) {
+                if !self.sel_areas().iter().any(|a| a.contains(r, c)) {
                     self.select_cell(r, c);
                     self.refresh();
                 }
@@ -1243,7 +1350,13 @@ impl App {
         }
     }
 
-    pub fn header_pointer(&mut self, kind: &str, is_col: bool, x: f32, y: f32, shift: bool) {
+    pub fn header_pointer(&mut self, kind: &str, is_col: bool, x: f32, y: f32, shift: bool, ctrl: bool) {
+        if kind == "up" {
+            self.adding_area = false;
+        }
+        if kind == "down" && ctrl && !shift && self.near_border(is_col, if is_col { x } else { y }).is_none() {
+            self.begin_area();
+        }
         let pos = if is_col { x } else { y };
         let zoom = self.wb.sheet().zoom;
         if self.edit.is_some() && kind == "down" {
@@ -1384,13 +1497,36 @@ impl App {
         }
     }
 
+    /// Logical width of the screen the window is on (for limiting AutoFit).
+    pub fn screen_width(&self) -> f32 {
+        use slint::winit_030::WinitWindowAccessor;
+        let ui = self.ui();
+        ui.window()
+            .with_winit_window(|w| {
+                w.current_monitor().or_else(|| w.primary_monitor()).map(|m| {
+                    let sz = m.size();
+                    sz.width as f32 / m.scale_factor().max(0.5) as f32
+                })
+            })
+            .flatten()
+            .filter(|w| *w > 200.0)
+            .unwrap_or(1920.0)
+    }
+
+    /// Widen or narrow a column to its longest entry, at most half the screen's width.
     pub fn autofit_col(&mut self, c: u32) {
         let si = self.wb.active;
+        let zoom = self.wb.sheet().zoom.max(0.1);
+        let cap = (self.screen_width() / 2.0 / zoom).max(40.0);
         let sh = self.wb.sheet();
         let mut best: f32 = 0.0;
-        let rows: Vec<u32> = sh.cells.keys().filter(|(_, cc)| *cc == c).map(|(r, _)| *r).chain(sh.spill.keys().filter(|(_, cc)| *cc == c).map(|(r, _)| *r)).collect();
+        let (rows_used, _) = sh.data_extent();
+        let rows: Vec<u32> = (0..rows_used)
+            .filter(|r| sh.cells.contains_key(&(*r, c)))
+            .chain(sh.spill.keys().filter(|(_, cc)| *cc == c).map(|(r, _)| *r))
+            .collect();
         for r in rows {
-            if sh.merge_at(r, c).is_some() {
+            if sh.merge_at(r, c).is_some() || sh.row_hidden(r) {
                 continue;
             }
             let st = self.wb.style(sh.style_id(r, c));
@@ -1398,34 +1534,48 @@ impl App {
                 continue;
             }
             let f = self.wb.display(si, r, c);
+            if f.text.is_empty() {
+                continue;
+            }
             let size = st.font_size as f32 / 10.0 * 96.0 / 72.0;
-            let w = super::render::text_width(&f.text, size, st.bold) + 10.0 + st.indent as f32 * 9.0;
+            let longest = f.text.split('\n').map(|l| super::render::measure(l, &st.font_name, size, st.bold, st.italic)).fold(0.0f32, f32::max);
+            let w = longest + 9.0 + st.indent as f32 * 9.0;
             best = best.max(w);
         }
         let sh = self.wb.sheet_mut();
         if best > 0.0 {
-            sh.col_widths.insert(c, best.ceil().min(2000.0));
+            sh.col_widths.insert(c, best.ceil().min(cap));
         } else {
             sh.col_widths.remove(&c);
         }
     }
 
+    /// Fit a row to its wrapped text. Rows without wrapped text go back to the standard
+    /// height (taller only if a cell's font needs it).
     pub fn autofit_row(&mut self, r: u32) {
         let si = self.wb.active;
         let sh = self.wb.sheet();
         let mut best: f32 = tabula::workbook::DEFAULT_ROW_HEIGHT;
         let cells: Vec<u32> = sh.row_cells(r, 0, MAX_COLS - 1).map(|((_, c), _)| *c).collect();
         for c in cells {
+            if sh.merge_at(r, c).is_some() || sh.col_hidden(c) {
+                continue;
+            }
             let st = self.wb.style(sh.style_id(r, c));
             let size = st.font_size as f32 / 10.0 * 96.0 / 72.0;
             let line_h = size * 1.3;
             let mut lines = 1.0;
-            let text = self.wb.display(si, r, c).text;
             if st.wrap {
-                let w = sh.col_width(c) - 6.0;
-                lines = text.split('\n').map(|l| (super::render::text_width(l, size, st.bold) / w.max(10.0)).ceil().max(1.0)).sum();
-            } else if text.contains('\n') {
-                lines = text.split('\n').count() as f32;
+                let text = self.wb.display(si, r, c).text;
+                if text.is_empty() {
+                    continue;
+                }
+                let w = (sh.col_width(c) - 6.0 - st.indent as f32 * 9.0).max(10.0);
+                lines = text
+                    .split('\n')
+                    .map(|l| super::render::wrap_line_count(l, &st.font_name, size, st.bold, st.italic, w) as f32)
+                    .sum::<f32>()
+                    .max(1.0);
             }
             best = best.max(lines * line_h + 5.0);
         }

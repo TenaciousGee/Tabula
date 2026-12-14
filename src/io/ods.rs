@@ -2,6 +2,7 @@
 
 use super::{excel_to_odf_formula, odf_to_excel_formula};
 use crate::value::{Value, XlError};
+use crate::workbook::{Comment};
 use crate::workbook::*;
 use calamine::{Data, Reader, open_workbook_auto};
 use std::collections::HashMap;
@@ -70,8 +71,8 @@ pub fn read_calamine(path: &Path, odf: bool) -> Result<Workbook, String> {
                     }
                     let (r, c) = (r as u32 + sr, c as u32 + sc);
                     let text = if odf || f.starts_with("of:") { odf_to_excel_formula(f) } else { f.strip_prefix('=').unwrap_or(f).to_string() };
-                    let ast = crate::formula::parse(&text).ok().map(std::rc::Rc::new);
-                    let cell = sh.cells.entry((r, c)).or_default();
+                    let ast = crate::formula::parse(&text).ok().map(std::sync::Arc::new);
+                    let cell = sh.cells.entry_or_default((r, c));
                     cell.formula = Some(text);
                     cell.ast = ast;
                 }
@@ -83,7 +84,87 @@ pub fn read_calamine(path: &Path, odf: bool) -> Result<Workbook, String> {
 }
 
 pub fn read(path: &Path) -> Result<Workbook, String> {
-    read_calamine(path, true)
+    let mut wb = read_calamine(path, true)?;
+    if let Some(meta) = read_meta_property(path, super::PIVOT_PROP) {
+        super::apply_pivots_meta(&mut wb, &meta);
+    }
+    read_annotations(path, &mut wb);
+    Ok(wb)
+}
+
+/// Cell notes (office:annotation) from content.xml, placed by counting rows and cells.
+fn read_annotations(path: &Path, wb: &mut Workbook) {
+    use std::io::Read;
+    let Ok(f) = std::fs::File::open(path) else { return };
+    let Ok(mut z) = zip::ZipArchive::new(f) else { return };
+    let mut xml = String::new();
+    if z.by_name("content.xml").ok().map(|mut e| e.read_to_string(&mut xml).is_ok()) != Some(true) {
+        return;
+    }
+    let re = regex::Regex::new(r"<(/?)(table:table|table:table-row|table:table-cell|table:covered-table-cell|office:annotation)([\s>/])").unwrap();
+    let rep = |tag: &str, a: &str| -> u32 {
+        regex::Regex::new(&format!(r#"{}="(\d+)""#, a)).unwrap().captures(tag).and_then(|c| c[1].parse().ok()).unwrap_or(1)
+    };
+    let unx = |s: &str| s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+    let mut sheet: i64 = -1;
+    let (mut row, mut col) = (0u32, 0u32);
+    let mut row_rep = 1u32;
+    let mut cell_rep = 1u32;
+    let mut cell_col = 0u32;
+    let mut pos = 0;
+    while let Some(m) = re.captures_at(&xml, pos) {
+        let whole = m.get(0).unwrap();
+        let close = &m[1] == "/";
+        let name = m[2].to_string();
+        let tag_end = xml[whole.start()..].find('>').map(|i| whole.start() + i + 1).unwrap_or(xml.len());
+        let tag = &xml[whole.start()..tag_end];
+        let selfclose = tag.ends_with("/>");
+        pos = tag_end;
+        match (name.as_str(), close) {
+            ("table:table", false) => {
+                sheet += 1;
+                row = 0;
+            }
+            ("table:table-row", false) => {
+                col = 0;
+                row_rep = rep(tag, "table:number-rows-repeated");
+                if selfclose {
+                    row += row_rep;
+                }
+            }
+            ("table:table-row", true) => row += row_rep,
+            ("table:table-cell" | "table:covered-table-cell", false) => {
+                cell_rep = rep(tag, "table:number-columns-repeated");
+                cell_col = col;
+                if selfclose {
+                    col += cell_rep;
+                }
+            }
+            ("table:table-cell" | "table:covered-table-cell", true) => col += cell_rep,
+            ("office:annotation", false) => {
+                let end = xml[pos..].find("</office:annotation>").map(|i| pos + i).unwrap_or(pos);
+                let body = &xml[pos..end];
+                let author = regex::Regex::new(r"(?s)<dc:creator>(.*?)</dc:creator>").unwrap().captures(body).map(|c| unx(&c[1])).unwrap_or_default();
+                let paras: Vec<String> = regex::Regex::new(r"(?s)<text:p[^>]*>(.*?)</text:p>|<text:p[^>]*/>").unwrap().captures_iter(body).map(|c| unx(&regex::Regex::new(r"<[^>]+>").unwrap().replace_all(c.get(1).map(|x| x.as_str()).unwrap_or(""), ""))).collect();
+                let visible = tag.contains("office:display=\"true\"");
+                if let Some(sh) = usize::try_from(sheet).ok().and_then(|s| wb.sheets.get_mut(s)) {
+                    sh.comments.insert((row, cell_col), Comment { author, text: paras.join("\n"), visible });
+                }
+                pos = end + "</office:annotation>".len();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn read_meta_property(path: &Path, name: &str) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    let mut z = zip::ZipArchive::new(f).ok()?;
+    let mut xml = String::new();
+    z.by_name("meta.xml").ok()?.read_to_string(&mut xml).ok()?;
+    let re = regex::Regex::new(r#"(?s)<meta:user-defined\s[^>]*meta:name="([^"]*)"[^>]*>(.*?)</meta:user-defined>"#).ok()?;
+    re.captures_iter(&xml).find(|c| &c[1] == name).map(|c| c[2].replace("&#10;", "\n").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
 }
 
 // ---------------------------------------------------------------------------
@@ -404,6 +485,7 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
     auto.push_str("<style:style style:name=\"taShown\" style:family=\"table\"><style:table-properties table:display=\"true\"/></style:style><style:style style:name=\"taHidden\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style>");
     let mut body = String::new();
     let mut db_ranges = String::new();
+    let mut link_cells = 0usize;
     for (si, sh) in wb.sheets.iter().enumerate() {
         if sh.hidden {
             let _ = write!(body, "<table:table table:name=\"{}\" table:style-name=\"taHidden\">", esc(&sh.name));
@@ -411,6 +493,8 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             let _ = write!(body, "<table:table table:name=\"{}\" table:style-name=\"taShown\">", esc(&sh.name));
         }
         let (rows, cols) = sh.used_extent();
+        let rows = rows.max(sh.comments.keys().map(|k| k.0 + 1).max().unwrap_or(0));
+        let cols = cols.max(sh.comments.keys().map(|k| k.1 + 1).max().unwrap_or(0));
         let max_col_set = sh.col_widths.keys().chain(sh.hidden_cols.iter()).map(|c| c + 1).max().unwrap_or(0);
         let ncols = cols.max(max_col_set).max(1);
         for c in 0..ncols {
@@ -436,8 +520,25 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
                     body.push_str("<table:covered-table-cell/>");
                     continue;
                 }
+                let note = match sh.comments.get(&(r, c)) {
+                    Some(cm) => format!(
+                        "<office:annotation{}>{}{}</office:annotation>",
+                        if cm.visible { " office:display=\"true\"" } else { "" },
+                        if cm.author.is_empty() { String::new() } else { format!("<dc:creator>{}</dc:creator>", esc(&cm.author)) },
+                        cm.text.split('\n').map(|l| format!("<text:p>{}</text:p>", esc(l))).collect::<String>()
+                    ),
+                    None => String::new(),
+                };
                 let Some(cell) = cell else {
-                    empty_run += 1;
+                    if note.is_empty() {
+                        empty_run += 1;
+                        continue;
+                    }
+                    if empty_run > 0 {
+                        let _ = write!(body, "<table:table-cell table:number-columns-repeated=\"{}\"/>", empty_run);
+                        empty_run = 0;
+                    }
+                    let _ = write!(body, "<table:table-cell>{}</table:table-cell>", note);
                     continue;
                 };
                 if empty_run > 0 {
@@ -452,7 +553,12 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
                     let _ = write!(attrs, " table:number-columns-spanned=\"{}\" table:number-rows-spanned=\"{}\"", m.cols(), m.rows());
                 }
                 if let Some(f) = &cell.formula {
-                    let _ = write!(attrs, " table:formula=\"{}\"", esc(&excel_to_odf_formula(f, &sh.name)));
+                    if crate::links::has_external(f) {
+                        // ODS links use a different form; keep the value
+                        link_cells += 1;
+                    } else {
+                        let _ = write!(attrs, " table:formula=\"{}\"", esc(&excel_to_odf_formula(f, &sh.name)));
+                    }
                 }
                 let fmt = &wb.style(cell.style).num_fmt;
                 let disp = esc(&wb.display(si, r, c).text);
@@ -468,20 +574,24 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
                         } else {
                             let _ = write!(attrs, " office:value-type=\"float\" office:value=\"{}\"", n);
                         }
-                        let _ = write!(body, "<table:table-cell{}><text:p>{}</text:p></table:table-cell>", attrs, disp);
+                        let _ = write!(body, "<table:table-cell{}>{}<text:p>{}</text:p></table:table-cell>", attrs, note, disp);
                     }
                     Value::Bool(b) => {
-                        let _ = write!(body, "<table:table-cell{} office:value-type=\"boolean\" office:boolean-value=\"{}\"><text:p>{}</text:p></table:table-cell>", attrs, b, disp);
+                        let _ = write!(body, "<table:table-cell{} office:value-type=\"boolean\" office:boolean-value=\"{}\">{}<text:p>{}</text:p></table:table-cell>", attrs, b, note, disp);
                     }
                     Value::Text(t) => {
                         let lines: String = t.split('\n').map(|l| format!("<text:p>{}</text:p>", esc(l))).collect();
-                        let _ = write!(body, "<table:table-cell{} office:value-type=\"string\">{}</table:table-cell>", attrs, lines);
+                        let _ = write!(body, "<table:table-cell{} office:value-type=\"string\">{}{}</table:table-cell>", attrs, note, lines);
                     }
                     Value::Error(e) => {
-                        let _ = write!(body, "<table:table-cell{} office:value-type=\"string\" office:string-value=\"\"><text:p>{}</text:p></table:table-cell>", attrs, e.as_str());
+                        let _ = write!(body, "<table:table-cell{} office:value-type=\"string\" office:string-value=\"\">{}<text:p>{}</text:p></table:table-cell>", attrs, note, e.as_str());
                     }
                     Value::Empty => {
-                        let _ = write!(body, "<table:table-cell{}/>", attrs);
+                        if note.is_empty() {
+                            let _ = write!(body, "<table:table-cell{}/>", attrs);
+                        } else {
+                            let _ = write!(body, "<table:table-cell{}>{}</table:table-cell>", attrs, note);
+                        }
                     }
                 }
             }
@@ -508,10 +618,19 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         if !sh.cond_formats.is_empty() {
             warnings.push(format!("Conditional formatting on '{}' is not saved in ODS by Tabula.", sh.name));
         }
+        if !sh.validations.is_empty() {
+            warnings.push(format!("Data validation on '{}' is not saved in ODS by Tabula. Save as .xlsx to keep it.", sh.name));
+        }
+        if !sh.charts.is_empty() {
+            warnings.push(format!("Charts on '{}' are not saved in ODS by Tabula. Save as .xlsx to keep them.", sh.name));
+        }
+    }
+    if link_cells > 0 {
+        warnings.push(format!("{} cell(s) with links to other workbooks were saved as their current values. Save as .xlsx to keep the links.", link_cells));
     }
     let content = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" office:version="1.2"><office:font-face-decls><style:font-face style:name="Calibri" svg:font-family="Calibri" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"/></office:font-face-decls><office:automatic-styles>{}</office:automatic-styles><office:body><office:spreadsheet>{}{}</office:spreadsheet></office:body></office:document-content>"#,
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" xmlns:dc="http://purl.org/dc/elements/1.1/" office:version="1.2"><office:font-face-decls><style:font-face style:name="Calibri" svg:font-family="Calibri" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"/></office:font-face-decls><office:automatic-styles>{}</office:automatic-styles><office:body><office:spreadsheet>{}{}</office:spreadsheet></office:body></office:document-content>"#,
         auto,
         body,
         if db_ranges.is_empty() { String::new() } else { format!("<table:database-ranges>{}</table:database-ranges>", db_ranges) }
@@ -545,8 +664,14 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
     );
     let manifest = r#"<?xml version="1.0" encoding="UTF-8"?>
 <manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:version="1.2" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="settings.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
-    let meta = r#"<?xml version="1.0" encoding="UTF-8"?>
-<office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" office:version="1.2"><office:meta><meta:generator>Tabula</meta:generator></office:meta></office:document-meta>"#;
+    let pm = super::pivots_meta(wb);
+    let user = if pm.is_empty() { String::new() } else { format!("<meta:user-defined meta:name=\"{}\" meta:value-type=\"string\">{}</meta:user-defined>", super::PIVOT_PROP, esc(&pm).replace('\n', "&#10;")) };
+    let meta = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" office:version="1.2"><office:meta><meta:generator>Tabula</meta:generator>{}</office:meta></office:document-meta>"#,
+        user
+    );
+    let meta = meta.as_str();
 
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut z = zip::ZipWriter::new(file);

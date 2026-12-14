@@ -182,6 +182,20 @@ impl Criterion {
         }
     }
 
+    /// For an "equals" criterion on a single value, the key to look up in a criteria index.
+    pub fn eq_key(&self) -> Option<super::eval::LKey> {
+        if self.op != Op::Eq {
+            return None;
+        }
+        match &self.val {
+            CVal::Num(n) => Some(super::eval::num_key(*n)),
+            CVal::Text(t, _, false) => Some(super::eval::text_key(t)),
+            CVal::Bool(b) => Some(super::eval::LKey::Bool(*b)),
+            CVal::Err(e) => Some(super::eval::LKey::Err(*e)),
+            _ => None,
+        }
+    }
+
     pub fn matches_blank(&self) -> bool {
         self.matches(&Value::Empty)
     }

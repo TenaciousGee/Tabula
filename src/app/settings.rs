@@ -1,0 +1,468 @@
+//! Preferences (File > Options): light, dark or follow-the-desktop theme, accent colour,
+//! title bar, gridlines and the sheet colour in dark mode. Saved in ~/.config/tabula/settings.
+//!
+//! "Follow the desktop" reads KDE Plasma's colour scheme (kdeglobals), the XDG desktop portal
+//! (GNOME, KDE and others) and GNOME's own setting, and is checked again every few seconds so
+//! a change of desktop theme is picked up while Tabula is open.
+
+use super::App;
+use crate::{Dlg, Theme};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::process::Command;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Accent colour presets (name, colour). The first is Tabula's own.
+pub const ACCENTS: [(&str, u32); 10] = [
+    ("Tabula violet", 0x5A4FCF),
+    ("Blue", 0x2B6CD4),
+    ("Teal", 0x0F8B8D),
+    ("Green", 0x217346),
+    ("Orange", 0xC25E00),
+    ("Red", 0xC0392B),
+    ("Pink", 0xC2185B),
+    ("Purple", 0x8E44AD),
+    ("Slate", 0x4A5568),
+    ("Graphite", 0x3C3C3C),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub theme: ThemeMode,
+    /// None: use the desktop's accent colour (falls back to Tabula violet).
+    pub accent: Option<u32>,
+    /// Title bar in the accent colour (true) or neutral (false).
+    pub accent_title: bool,
+    /// Gridline colour (None: theme default).
+    pub gridlines: Option<u32>,
+    /// In dark mode, keep the sheet itself white (as Excel does by default).
+    pub light_sheet_in_dark: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { theme: ThemeMode::System, accent: Some(ACCENTS[0].1), accent_title: true, gridlines: None, light_sheet_in_dark: false }
+    }
+}
+
+fn path() -> std::path::PathBuf {
+    super::config_dir().join("settings")
+}
+
+fn hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim().trim_start_matches('#'), 16).ok().filter(|v| *v <= 0xFFFFFF)
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        let mut s = Settings::default();
+        let Ok(text) = std::fs::read_to_string(path()) else { return s };
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            match k.trim() {
+                "theme" => {
+                    s.theme = match v {
+                        "light" => ThemeMode::Light,
+                        "dark" => ThemeMode::Dark,
+                        _ => ThemeMode::System,
+                    }
+                }
+                "accent" => s.accent = if v == "desktop" { None } else { hex(v).or(s.accent) },
+                "title" => s.accent_title = v != "neutral",
+                "gridlines" => s.gridlines = if v == "default" { None } else { hex(v) },
+                "sheet_in_dark" => s.light_sheet_in_dark = v == "light",
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn save(&self) {
+        let text = format!(
+            "# Tabula settings\ntheme={}\naccent={}\ntitle={}\ngridlines={}\nsheet_in_dark={}\n",
+            match self.theme {
+                ThemeMode::System => "system",
+                ThemeMode::Light => "light",
+                ThemeMode::Dark => "dark",
+            },
+            self.accent.map(|c| format!("#{:06x}", c)).unwrap_or_else(|| "desktop".into()),
+            if self.accent_title { "accent" } else { "neutral" },
+            self.gridlines.map(|c| format!("#{:06x}", c)).unwrap_or_else(|| "default".into()),
+            if self.light_sheet_in_dark { "light" } else { "dark" }
+        );
+        let _ = std::fs::create_dir_all(super::config_dir());
+        let _ = std::fs::write(path(), text);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The desktop's preferences
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Desktop {
+    pub dark: Option<bool>,
+    pub accent: Option<u32>,
+}
+
+fn luminance(c: u32) -> f32 {
+    let (r, g, b) = (((c >> 16) & 255) as f32, ((c >> 8) & 255) as f32, (c & 255) as f32);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn parse_rgb(v: &str) -> Option<u32> {
+    let p: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (p.len() >= 3).then(|| (p[0].min(255) << 16) | (p[1].min(255) << 8) | p[2].min(255))
+}
+
+/// KDE Plasma: ~/.config/kdeglobals
+fn kde() -> Desktop {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let base = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", home));
+    let Ok(text) = std::fs::read_to_string(format!("{}/kdeglobals", base)) else { return Desktop::default() };
+    let mut section = String::new();
+    let mut d = Desktop::default();
+    let mut sel = None;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            section = l.to_string();
+            continue;
+        }
+        let Some((k, v)) = l.split_once('=') else { continue };
+        match (section.as_str(), k.trim()) {
+            ("[Colors:Window]", "BackgroundNormal") => d.dark = parse_rgb(v).map(|c| luminance(c) < 128.0),
+            ("[General]", "AccentColor") => d.accent = parse_rgb(v),
+            ("[Colors:Selection]", "BackgroundNormal") => sel = parse_rgb(v),
+            ("[General]", "ColorScheme") if d.dark.is_none() => d.dark = Some(v.to_lowercase().contains("dark")),
+            _ => {}
+        }
+    }
+    d.accent = d.accent.or(sel);
+    d
+}
+
+/// The XDG desktop portal's colour-scheme (1 = dark, 2 = light) and accent colour.
+fn portal() -> Desktop {
+    let read = |ns: &str, key: &str| -> Option<String> {
+        let o = Command::new("dbus-send")
+            .args(["--session", "--print-reply=literal", "--reply-timeout=500", "--dest=org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings.ReadOne", &format!("string:{}", ns), &format!("string:{}", key)])
+            .output()
+            .ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    let mut d = Desktop::default();
+    if let Some(out) = read("org.freedesktop.appearance", "color-scheme") {
+        if let Some(n) = out.split_whitespace().last().and_then(|x| x.parse::<u32>().ok()) {
+            d.dark = match n {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            };
+        }
+    }
+    if let Some(out) = read("org.freedesktop.appearance", "accent-color") {
+        // "variant struct { double 0.2 double 0.4 double 0.8 }"
+        let v: Vec<f64> = out.split_whitespace().filter_map(|x| x.parse::<f64>().ok()).collect();
+        if v.len() >= 3 && v.iter().take(3).all(|x| (0.0..=1.0).contains(x)) {
+            let c = |x: f64| ((x * 255.0).round() as u32).min(255);
+            d.accent = Some((c(v[0]) << 16) | (c(v[1]) << 8) | c(v[2]));
+        }
+    }
+    d
+}
+
+/// GNOME's own setting (older versions without the portal key).
+fn gnome() -> Desktop {
+    let o = Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "color-scheme"]).output();
+    let dark = o.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).contains("dark"));
+    Desktop { dark, accent: None }
+}
+
+/// What the desktop asks for: KDE first (its file is quick to read), then the portal, GNOME
+/// and the GTK_THEME variable.
+pub fn desktop() -> Desktop {
+    let session = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    let mut d = if session.contains("kde") { kde() } else { Desktop::default() };
+    if d.dark.is_none() || d.accent.is_none() {
+        let p = portal();
+        d.dark = d.dark.or(p.dark);
+        d.accent = d.accent.or(p.accent);
+    }
+    if d.dark.is_none() && session.contains("gnome") {
+        d.dark = gnome().dark;
+    }
+    if d.dark.is_none() {
+        if let Ok(t) = std::env::var("GTK_THEME") {
+            d.dark = Some(t.to_lowercase().contains("dark"));
+        }
+    }
+    if d.dark.is_none() && !session.contains("kde") {
+        let k = kde();
+        d.dark = k.dark;
+        d.accent = d.accent.or(k.accent);
+    }
+    d
+}
+
+// ---------------------------------------------------------------------------
+// Colours
+// ---------------------------------------------------------------------------
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |s: u32| -> (f32, f32) { (((a >> s) & 255) as f32, ((b >> s) & 255) as f32) };
+    let m = |s: u32| -> u32 {
+        let (x, y) = ch(s);
+        ((x + (y - x) * t).round().clamp(0.0, 255.0) as u32) << s
+    };
+    m(16) | m(8) | m(0)
+}
+
+fn col(c: u32) -> slint::Color {
+    slint::Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+fn cola(c: u32, a: u8) -> slint::Color {
+    slint::Color::from_argb_u8(a, (c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// Black or white, whichever reads better on `bg`.
+pub fn contrast_text(bg: u32) -> u32 {
+    if luminance(bg) > 150.0 { 0x1A1A1A } else { 0xFFFFFF }
+}
+
+/// The colours for the cells, which Rust draws itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SheetColours {
+    pub dark: bool,
+    pub text: u32,
+    pub bg: u32,
+}
+
+impl Default for SheetColours {
+    fn default() -> Self {
+        SheetColours { dark: false, text: 0x000000, bg: 0xFFFFFF }
+    }
+}
+
+impl App {
+    /// Whether the interface is dark, given the setting and the desktop.
+    pub fn effective_dark(&self) -> bool {
+        match self.settings.theme {
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+            ThemeMode::System => self.desktop.dark.unwrap_or(false),
+        }
+    }
+
+    /// Work out every theme colour and hand them to the interface.
+    pub fn apply_theme(&mut self) {
+        let dark = self.effective_dark();
+        let accent = self.settings.accent.or(self.desktop.accent).unwrap_or(ACCENTS[0].1);
+        // keep the accent readable on the background
+        let accent = if dark && luminance(accent) < 70.0 { mix(accent, 0xFFFFFF, 0.35) } else { accent };
+        let ui = self.ui();
+        let t = ui.global::<Theme>();
+        t.set_dark(dark);
+        t.set_brand(col(accent));
+        if dark {
+            let bg = 0x1F1F23;
+            let panel = 0x2B2B30;
+            t.set_brand_dark(col(mix(accent, 0xFFFFFF, 0.45)));
+            t.set_brand_light(col(mix(accent, panel, 0.75)));
+            t.set_title_bg(col(if self.settings.accent_title { mix(accent, 0x000000, 0.35) } else { 0x18181B }));
+            t.set_title_text(col(0xF2F2F2));
+            t.set_ribbon_bg(col(0x252529));
+            t.set_tabs_bg(col(0x252529));
+            t.set_border(col(0x45454D));
+            t.set_header_bg(col(0x2A2A2F));
+            t.set_header_sel(col(mix(accent, 0x2A2A2F, 0.55)));
+            t.set_header_text(col(0xC8C8D0));
+            t.set_text(col(0xE8E8EC));
+            t.set_muted(col(0xA0A0AA));
+            t.set_hover(col(mix(accent, panel, 0.78)));
+            t.set_pressed(col(mix(accent, panel, 0.6)));
+            t.set_sel_fill(cola(accent, 0x40));
+            t.set_panel(col(panel));
+            t.set_panel_alt(col(0x323238));
+            t.set_freeze_line(col(0x7A7A84));
+            t.set_scroll_bg(col(0x26262B));
+            let light_sheet = self.settings.light_sheet_in_dark;
+            t.set_cell_bg(col(if light_sheet { 0xFFFFFF } else { bg }));
+            t.set_grid_line(col(self.settings.gridlines.unwrap_or(if light_sheet { 0xD9D9DE } else { 0x3A3A41 })));
+            self.sheet_colours = if light_sheet { SheetColours::default() } else { SheetColours { dark: true, text: 0xE6E6EA, bg } };
+        } else {
+            t.set_brand_dark(col(mix(accent, 0x000000, 0.3)));
+            t.set_brand_light(col(mix(accent, 0xFFFFFF, 0.87)));
+            t.set_title_bg(col(if self.settings.accent_title { mix(accent, 0x000000, 0.25) } else { 0xECECF0 }));
+            t.set_title_text(col(if self.settings.accent_title { 0xFFFFFF } else { 0x242424 }));
+            t.set_ribbon_bg(col(0xF7F7F9));
+            t.set_tabs_bg(col(0xF7F7F9));
+            t.set_border(col(0xD6D6DC));
+            t.set_header_bg(col(0xF3F3F6));
+            t.set_header_sel(col(mix(accent, 0xFFFFFF, 0.78)));
+            t.set_header_text(col(0x44444C));
+            t.set_text(col(0x242424));
+            t.set_muted(col(0x6B6B73));
+            t.set_hover(col(mix(accent, 0xFFFFFF, 0.88)));
+            t.set_pressed(col(mix(accent, 0xFFFFFF, 0.76)));
+            t.set_sel_fill(cola(accent, 0x1F));
+            t.set_panel(col(0xFFFFFF));
+            t.set_panel_alt(col(0xFAFAFC));
+            t.set_freeze_line(col(0x9B9BA3));
+            t.set_scroll_bg(col(0xF1F1F4));
+            t.set_cell_bg(col(0xFFFFFF));
+            t.set_grid_line(col(self.settings.gridlines.unwrap_or(0xE1E1E6)));
+            self.sheet_colours = SheetColours::default();
+        }
+    }
+
+    /// Re-read the desktop's preferences (called on a timer while following the desktop).
+    pub fn poll_desktop(&mut self) -> bool {
+        let follows = self.settings.theme == ThemeMode::System || self.settings.accent.is_none();
+        if !follows {
+            return false;
+        }
+        let d = desktop();
+        if d != self.desktop {
+            self.desktop = d;
+            self.apply_theme();
+            return true;
+        }
+        false
+    }
+
+    // -----------------------------------------------------------------------
+    // The Options dialog
+    // -----------------------------------------------------------------------
+
+    pub fn open_settings(&mut self) {
+        let ui = self.ui();
+        let d = ui.global::<Dlg>();
+        let s = &self.settings;
+        d.set_set_theme(match s.theme {
+            ThemeMode::System => 0,
+            ThemeMode::Light => 1,
+            ThemeMode::Dark => 2,
+        });
+        let mut names: Vec<SharedString> = vec!["Desktop accent colour".into()];
+        names.extend(ACCENTS.iter().map(|a| SharedString::from(a.0)));
+        names.push("Custom…".into());
+        d.set_set_accent_names(ModelRc::new(VecModel::from(names)));
+        let swatches: Vec<slint::Color> = std::iter::once(col(self.desktop.accent.unwrap_or(ACCENTS[0].1))).chain(ACCENTS.iter().map(|a| col(a.1))).collect();
+        d.set_set_accent_swatches(ModelRc::new(VecModel::from(swatches)));
+        let idx = match s.accent {
+            None => 0,
+            Some(c) => ACCENTS.iter().position(|a| a.1 == c).map(|i| i + 1).unwrap_or(ACCENTS.len() + 1),
+        };
+        d.set_set_accent(idx as i32);
+        d.set_set_custom(format!("#{:06X}", s.accent.unwrap_or(ACCENTS[0].1)).into());
+        d.set_set_title_accent(s.accent_title);
+        d.set_set_grid(match s.gridlines {
+            None => 0,
+            Some(0xEDEDF0) => 1,
+            Some(0xB8B8C0) => 2,
+            Some(_) => 3,
+        });
+        d.set_set_grid_custom(format!("#{:06X}", s.gridlines.unwrap_or(0xE1E1E6)).into());
+        d.set_set_light_sheet(s.light_sheet_in_dark);
+        d.set_set_desktop(
+            format!(
+                "Desktop: {}{}",
+                match self.desktop.dark {
+                    Some(true) => "dark",
+                    Some(false) => "light",
+                    None => "not detected (using light)",
+                },
+                if self.desktop.accent.is_some() { ", accent colour found" } else { "" }
+            )
+            .into(),
+        );
+        self.settings_before = Some(self.settings.clone());
+        self.set_dialog("settings");
+    }
+
+    /// Read the dialog into the settings and show the result straight away.
+    pub fn settings_from_dialog(&mut self) {
+        let ui = self.ui();
+        let d = ui.global::<Dlg>();
+        let mut s = self.settings.clone();
+        s.theme = match d.get_set_theme() {
+            1 => ThemeMode::Light,
+            2 => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        };
+        let i = d.get_set_accent().max(0) as usize;
+        s.accent = if i == 0 {
+            None
+        } else if i <= ACCENTS.len() {
+            Some(ACCENTS[i - 1].1)
+        } else {
+            hex(&d.get_set_custom()).or(s.accent)
+        };
+        s.accent_title = d.get_set_title_accent();
+        s.gridlines = match d.get_set_grid() {
+            0 => None,
+            1 => Some(0xEDEDF0),
+            2 => Some(0xB8B8C0),
+            _ => hex(&d.get_set_grid_custom()),
+        };
+        s.light_sheet_in_dark = d.get_set_light_sheet();
+        if s.theme == ThemeMode::System || s.accent.is_none() {
+            self.desktop = desktop();
+        }
+        self.settings = s;
+        self.apply_theme();
+    }
+
+    pub fn settings_command(&mut self, cmd: &str) -> bool {
+        match cmd {
+            "options" | "settings" => self.open_settings(),
+            "set-changed" => {
+                self.settings_from_dialog();
+                self.refresh();
+            }
+            "set-ok" => {
+                self.settings_from_dialog();
+                self.settings.save();
+                self.settings_before = None;
+                let ui = self.ui();
+                ui.global::<crate::State>().set_dialog("".into());
+                self.focus_grid();
+                self.refresh();
+            }
+            "set-cancel" => {
+                if let Some(prev) = self.settings_before.take() {
+                    self.settings = prev;
+                    self.apply_theme();
+                }
+                let ui = self.ui();
+                ui.global::<crate::State>().set_dialog("".into());
+                self.focus_grid();
+                self.refresh();
+            }
+            "set-reset" => {
+                self.settings = Settings::default();
+                self.desktop = desktop();
+                self.apply_theme();
+                self.open_settings_keep();
+                self.refresh();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn open_settings_keep(&mut self) {
+        let before = self.settings_before.clone();
+        self.open_settings();
+        self.settings_before = before;
+    }
+}

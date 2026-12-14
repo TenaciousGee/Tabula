@@ -139,13 +139,19 @@ fn hidden_sheet_names(path: &Path) -> Vec<String> {
 
 pub fn read(path: &Path) -> Result<Workbook, String> {
     let hidden = hidden_sheet_names(path);
+    let ext_books = super::xlsx_extra::external_books(path);
+    let t0 = std::time::Instant::now();
     let book = umya::reader::xlsx::read(path).map_err(|e| format!("Could not read XLSX: {:?}", e))?;
+    if crate::profiling() {
+        eprintln!("umya read: {:.2?}", t0.elapsed());
+    }
     let theme = book.get_theme();
     let mut wb = Workbook::empty();
     for ws in book.get_sheet_collection() {
         let mut sh = Sheet::new(ws.get_name());
         sh.hidden = hidden.iter().any(|h| h == ws.get_name()) || matches!(ws.get_sheet_state(), "hidden" | "veryHidden");
-        let mut style_cache: HashMap<String, u32> = HashMap::new();
+        // recently seen styles (cells next to each other usually share one)
+        let mut recent: Vec<(umya::Style, u32)> = Vec::new();
         for cell in ws.get_cell_collection() {
             let co = cell.get_coordinate();
             let (r, c) = (*co.get_row_num() - 1, *co.get_col_num() - 1);
@@ -160,14 +166,28 @@ pub fn read(path: &Path) -> Result<Workbook, String> {
             let formula = if cell.is_formula() {
                 let f = cell.get_formula();
                 let f = f.strip_prefix('=').unwrap_or(f);
-                if f.is_empty() { None } else { Some(f.to_string()) }
+                if f.is_empty() { None } else { Some(crate::links::expand_indexed(f, &ext_books)) }
             } else {
                 None
             };
-            let st = conv_style(cell.get_style(), theme);
-            let key = format!("{:?}", st);
-            let sid = *style_cache.entry(key).or_insert_with(|| wb.intern_style(st));
-            let ast = formula.as_ref().and_then(|f| crate::formula::parse(f).ok().map(std::rc::Rc::new));
+            let us = cell.get_style();
+            let sid = match recent.iter().position(|(s, _)| s == us) {
+                Some(i) => {
+                    let sid = recent[i].1;
+                    if i > 0 {
+                        let e = recent.remove(i);
+                        recent.insert(0, e);
+                    }
+                    sid
+                }
+                None => {
+                    let sid = wb.intern_style(conv_style(us, theme));
+                    recent.insert(0, (us.clone(), sid));
+                    recent.truncate(12);
+                    sid
+                }
+            };
+            let ast = formula.as_ref().and_then(|f| crate::formula::parse(f).ok().map(std::sync::Arc::new));
             if value.is_empty() && formula.is_none() && sid == 0 {
                 continue;
             }
@@ -215,12 +235,102 @@ pub fn read(path: &Path) -> Result<Workbook, String> {
         }
         wb.sheets.push(sh);
     }
+    if crate::profiling() {
+        eprintln!("cells converted: {:.2?}", t0.elapsed());
+    }
+    super::xlsx_charts::read_charts(path, &mut wb);
+    if crate::profiling() { eprintln!("read_charts {:.2?}", t0.elapsed()); }
+    super::xlsx_extra::read_sheet_extras(path, &mut wb);
+    if crate::profiling() { eprintln!("read_sheet_extras {:.2?}", t0.elapsed()); }
+    super::xlsx_extra::read_calc_settings(path, &mut wb);
+    if crate::profiling() { eprintln!("read_calc_settings {:.2?}", t0.elapsed()); }
+    if let Some(meta) = super::xlsx_charts::read_custom_property(path, super::PIVOT_PROP) {
+        super::apply_pivots_meta(&mut wb, &meta);
+    }
+    if let Some(meta) = super::xlsx_charts::read_custom_property(path, super::FILTER_PROP) {
+        super::apply_chart_filters_meta(&mut wb, &meta);
+    }
+    // freeing a large parsed file takes seconds: do it in the background
+    std::thread::spawn(move || drop(book));
     Ok(wb)
 }
 
 // ---------------------------------------------------------------------------
 // Writing
 // ---------------------------------------------------------------------------
+
+/// A Tabula validation rule as rust_xlsxwriter's DataValidation.
+fn validation_to_xlsx(v: &crate::validation::Validation) -> Option<rust_xlsxwriter::DataValidation> {
+    use crate::validation::{DvAlert, DvKind, DvOp};
+    use rust_xlsxwriter::{DataValidation, DataValidationErrorStyle, DataValidationRule as R, Formula};
+    let f = |t: &str| -> Formula {
+        let t = t.trim();
+        if let Some(x) = t.strip_prefix('=') {
+            return Formula::new(x);
+        }
+        match crate::value::parse_number_text(t) {
+            Some((n, _)) => Formula::new(crate::value::number_to_string(n)),
+            None => Formula::new(format!("\"{}\"", t.replace('"', "\"\""))),
+        }
+    };
+    let rule = || -> R<Formula> {
+        let (a, b) = (f(&v.f1), f(&v.f2));
+        match v.op {
+            DvOp::Between => R::Between(a, b),
+            DvOp::NotBetween => R::NotBetween(a, b),
+            DvOp::Equal => R::EqualTo(a),
+            DvOp::NotEqual => R::NotEqualTo(a),
+            DvOp::Greater => R::GreaterThan(a),
+            DvOp::Less => R::LessThan(a),
+            DvOp::GreaterEq => R::GreaterThanOrEqualTo(a),
+            DvOp::LessEq => R::LessThanOrEqualTo(a),
+        }
+    };
+    let dv = DataValidation::new();
+    let mut dv = match v.kind {
+        DvKind::Any => dv.allow_any_value(),
+        DvKind::Whole => dv.allow_whole_number_formula(rule()),
+        DvKind::Decimal => dv.allow_decimal_number_formula(rule()),
+        DvKind::Date => dv.allow_date_formula(rule()),
+        DvKind::Time => dv.allow_time_formula(rule()),
+        DvKind::TextLength => dv.allow_text_length_formula(rule()),
+        DvKind::Custom => dv.allow_custom(f(&v.f1)),
+        DvKind::List => {
+            if let Some(x) = v.f1.trim().strip_prefix('=') {
+                dv.allow_list_formula(Formula::new(x))
+            } else {
+                let items: Vec<&str> = v.f1.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+                dv.allow_list_strings(&items).ok()?
+            }
+        }
+    };
+    dv = dv.ignore_blank(v.ignore_blank).show_input_message(v.show_input).show_error_message(v.show_error);
+    if v.kind == DvKind::List {
+        dv = dv.show_dropdown(v.dropdown);
+    }
+    if !v.input_title.is_empty() {
+        dv = dv.clone().set_input_title(v.input_title.as_str()).unwrap_or(dv);
+    }
+    if !v.input_msg.is_empty() {
+        dv = dv.clone().set_input_message(v.input_msg.as_str()).unwrap_or(dv);
+    }
+    if !v.error_title.is_empty() {
+        dv = dv.clone().set_error_title(v.error_title.as_str()).unwrap_or(dv);
+    }
+    if !v.error_msg.is_empty() {
+        dv = dv.clone().set_error_message(v.error_msg.as_str()).unwrap_or(dv);
+    }
+    dv = dv.set_error_style(match v.alert {
+        DvAlert::Stop => DataValidationErrorStyle::Stop,
+        DvAlert::Warning => DataValidationErrorStyle::Warning,
+        DvAlert::Information => DataValidationErrorStyle::Information,
+    });
+    if v.ranges.len() > 1 {
+        let all: Vec<String> = v.ranges.iter().map(|g| g.to_a1()).collect();
+        dv = dv.set_multi_range(all.join(" "));
+    }
+    Some(dv)
+}
 
 use rust_xlsxwriter as xw;
 
@@ -443,6 +553,7 @@ fn runs(levels: &HashMap<u32, u8>, level: u8) -> Vec<(u32, u32)> {
 }
 
 pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
+    let mut ext_books: Vec<(String, Vec<String>)> = vec![];
     let e = |e: xw::XlsxError| format!("Could not write XLSX: {}", e);
     let mut book = xw::Workbook::new();
     let formats: Vec<xw::Format> = wb.styles.iter().map(to_format).collect();
@@ -484,6 +595,7 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             let (r, c16) = (*r, *c as u16);
             let fmt = &formats[cell.style as usize];
             if let Some(f) = &cell.formula {
+                let f = if crate::links::has_external(f) { crate::links::index_refs(f, &mut ext_books) } else { f.clone() };
                 let mut fo = xw::Formula::new(format!("={}", f));
                 let res = cell.value.display_raw();
                 fo = fo.set_result(res);
@@ -556,7 +668,74 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
                 warnings.push(format!("Conditional format on {} skipped: {}", cf.range.to_a1(), er));
             }
         }
+        warnings.extend(super::xlsx_charts::write_charts(ws, sh, wb));
+        for ((r, c), cm) in &sh.comments {
+            let mut note = xw::Note::new(cm.text.as_str()).set_visible(cm.visible);
+            if !cm.author.is_empty() {
+                note = note.set_author(cm.author.as_str());
+            }
+            ws.insert_note(*r, *c as u16, &note).map_err(e)?;
+        }
+        for v in &sh.validations {
+            match validation_to_xlsx(v) {
+                Some(dv) => {
+                    let g = v.ranges[0];
+                    if let Err(x) = ws.add_data_validation(g.r1, g.c1 as u16, g.r2, g.c2 as u16, &dv) {
+                        warnings.push(format!("A data validation rule on {} couldn't be saved: {}", sh.name, x));
+                    }
+                }
+                None => warnings.push(format!("A data validation rule on {} couldn't be saved (its list is longer than Excel allows).", sh.name)),
+            }
+        }
+        if let Some(pa) = sh.print_area {
+            ws.set_print_area(pa.r1, pa.c1 as u16, pa.r2, pa.c2 as u16).map_err(e)?;
+        }
+        let pg = &sh.page;
+        if *pg != crate::workbook::PageSetup::default() || sh.print_area.is_some() {
+            ws.set_paper_size(pg.paper.excel_code());
+            if pg.landscape {
+                ws.set_landscape();
+            }
+            match pg.fit {
+                crate::workbook::FitMode::None => {
+                    ws.set_print_scale(pg.scale.clamp(10, 400) as u16);
+                }
+                crate::workbook::FitMode::OnePage => {
+                    ws.set_print_fit_to_pages(1, 1);
+                }
+                crate::workbook::FitMode::AllColumns => {
+                    ws.set_print_fit_to_pages(1, 0);
+                }
+                crate::workbook::FitMode::AllRows => {
+                    ws.set_print_fit_to_pages(0, 1);
+                }
+            }
+            let m = pg.margins;
+            ws.set_margins(m[2] as f64, m[3] as f64, m[0] as f64, m[1] as f64, 0.3, 0.3);
+            ws.set_print_gridlines(pg.gridlines);
+            ws.set_print_headings(pg.headings);
+            ws.set_print_center_horizontally(pg.center_h);
+            if pg.page_numbers {
+                ws.set_footer("&CPage &P of &N");
+            }
+        }
+    }
+    let meta = super::pivots_meta(wb);
+    let filters = super::chart_filters_meta(wb);
+    if !meta.is_empty() || !filters.is_empty() {
+        let mut props = xw::DocProperties::new();
+        if !meta.is_empty() {
+            props = props.set_custom_property(super::PIVOT_PROP, meta.as_str());
+        }
+        if !filters.is_empty() {
+            props = props.set_custom_property(super::FILTER_PROP, filters.as_str());
+        }
+        book.set_properties(&props);
+    }
+    if !meta.is_empty() {
+        warnings.push("PivotTables are saved as their current values with formatting. Tabula keeps their layout in the file so they can be refreshed when reopened in Tabula; Excel opens them as ordinary cells.".into());
     }
     book.save(path).map_err(e)?;
+    super::xlsx_extra::post_process(path, &ext_books, wb)?;
     Ok(warnings)
 }

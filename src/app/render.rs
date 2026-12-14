@@ -1,13 +1,13 @@
 //! Viewport layout and conversion of the visible part of the sheet into UI models.
 
 use super::{App, Drag, Layout, rgb};
-use crate::{CellVM, HeaderVM, LineVM, OutlineVM, PaneVM, RectVM, State};
+use crate::{CellVM, HeaderVM, LineVM, OutlineVM, PaneVM, RectVM, RefBoxVM, State};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tabula::address::{MAX_COLS, MAX_ROWS, Range, col_to_letters};
 use tabula::value::Value;
 use tabula::workbook::*;
 
-/// Map Office fonts to metric-compatible free fonts commonly available on Linux.
+/// Map Office fonts to the metric-compatible free fonts embedded in Tabula.
 pub fn font_family(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
         "calibri" | "aptos" | "aptos narrow" | "calibri light" => "Carlito".into(),
@@ -15,9 +15,41 @@ pub fn font_family(name: &str) -> String {
         "arial" | "helvetica" => "Liberation Sans".into(),
         "times new roman" => "Liberation Serif".into(),
         "courier new" => "Liberation Mono".into(),
-        "arial narrow" => "Liberation Sans Narrow".into(),
+        "arial narrow" => "Liberation Sans".into(),
+        "candara" | "corbel" => "Carlito".into(),
+        "georgia" | "book antiqua" | "garamond" | "palatino linotype" => "Caladea".into(),
+        "verdana" | "tahoma" | "segoe ui" | "trebuchet ms" => "DejaVu Sans".into(),
+        "consolas" | "lucida console" => "Liberation Mono".into(),
         _ => name.to_string(),
     }
+}
+
+/// Width of text in pixels, measured with the font Tabula draws it in.
+pub fn measure(s: &str, font: &str, size_px: f32, bold: bool, italic: bool) -> f32 {
+    tabula::fonts::get(tabula::fonts::font_for(font, bold, italic)).width(s, size_px)
+}
+
+/// Lines a paragraph takes when word-wrapped into `width` pixels (as the grid draws it).
+pub fn wrap_line_count(s: &str, font: &str, size_px: f32, bold: bool, italic: bool, width: f32) -> usize {
+    let m = |t: &str| measure(t, font, size_px, bold, italic);
+    let mut lines = 1;
+    let mut cur = 0.0f32;
+    let space = m(" ");
+    for word in s.split(' ') {
+        let w = m(word);
+        if cur > 0.0 && cur + space + w > width {
+            lines += 1;
+            cur = 0.0;
+        }
+        if w > width {
+            // a word longer than the line is broken across lines
+            lines += (w / width).ceil() as usize - 1;
+            cur = w % width;
+        } else {
+            cur += if cur > 0.0 { space + w } else { w };
+        }
+    }
+    lines
 }
 
 /// Rough text width estimate (px) for overflow, #### and auto-fit decisions.
@@ -358,9 +390,18 @@ impl App {
                         tw -= ind;
                     }
                 }
-                let font_color = cfr.and_then(|c| c.font_color).or(f.color).or(style.font_color).unwrap_or(0);
                 let fill = cfr.and_then(|c| c.fill).or(style.fill);
-                let b = |bd: &Border| (bd.style.width() * if bd.style == BorderStyle::None { 0.0 } else { 1.0 }, rgb(bd.color));
+                // automatic text follows the theme; on a dark sheet black text (often set
+                // explicitly) shows light, and text on a fill contrasts with it
+                let sc = self.sheet_colours;
+                let font_color = match cfr.and_then(|c| c.font_color).or(f.color).or(style.font_color) {
+                    Some(c) if !(sc.dark && c == 0) => c,
+                    _ => match fill {
+                        Some(fl) if sc.dark => super::settings::contrast_text(fl),
+                        _ => sc.text,
+                    },
+                };
+                let b = |bd: &Border| (bd.style.width() * if bd.style == BorderStyle::None { 0.0 } else { 1.0 }, rgb(if sc.dark && bd.color == 0 { 0xC8C8CC } else { bd.color }));
                 let (bl, blc) = b(&style.left);
                 let (br, brc) = b(&style.right);
                 let (bt, btc) = b(&style.top);
@@ -379,7 +420,7 @@ impl App {
                     align,
                     valign,
                     color: rgb(font_color),
-                    bg: rgb(fill.unwrap_or(0xFFFFFF)),
+                    bg: rgb(fill.unwrap_or(sc.bg)),
                     has_bg: fill.is_some(),
                     bold,
                     italic: style.italic || cfr.map(|c| c.italic).unwrap_or(false),
@@ -414,7 +455,10 @@ impl App {
     }
 
     pub fn render_grid(&mut self) {
+        self.update_formula_highlight();
+        self.compute_ref_boxes();
         let l = self.compute_layout();
+        self.render_validation_hints(&l);
         let ui = self.ui();
         let st = ui.global::<State>();
         let si = self.wb.active;
@@ -426,8 +470,9 @@ impl App {
 
         // headers (frozen part + scrolling part)
         let filter_rng = sh.autofilter.as_ref().filter(|a| !a.filters.is_empty()).map(|a| a.range);
+        let areas = self.sel_areas();
         let colh = |v: &[(u32, f32, f32)]| -> Vec<HeaderVM> {
-            v.iter().map(|(c, x, w)| HeaderVM { pos: *x, size: *w, label: col_to_letters(*c).into(), selected: *c >= sel.c1 && *c <= sel.c2, index: *c as i32, filtered: false }).collect()
+            v.iter().map(|(c, x, w)| HeaderVM { pos: *x, size: *w, label: col_to_letters(*c).into(), selected: areas.iter().any(|a| *c >= a.c1 && *c <= a.c2), index: *c as i32, filtered: false }).collect()
         };
         let rowh = |v: &[(u32, f32, f32)]| -> Vec<HeaderVM> {
             v.iter()
@@ -435,7 +480,7 @@ impl App {
                     pos: *y,
                     size: *h,
                     label: (r + 1).to_string().into(),
-                    selected: *r >= sel.r1 && *r <= sel.r2,
+                    selected: areas.iter().any(|a| *r >= a.r1 && *r <= a.r2),
                     index: *r as i32,
                     filtered: filter_rng.map(|f| *r > f.r1 && *r <= f.r2).unwrap_or(false),
                 })
@@ -482,6 +527,34 @@ impl App {
             sync(&self.models.vl[i], cols.iter().map(|(_, x, w)| LineVM { pos: x + w - 1.0, len: chh, thick: false }).collect());
             sync(&self.models.hl[i], rows.iter().map(|(_, y, h)| LineVM { pos: y + h - 1.0, len: cw, thick: false }).collect());
             let selr = if show_sel { self.pane_rect(g, sel) } else { rv(false, 0.0, 0.0, 0.0, 0.0) };
+            let extra: Vec<RectVM> = if show { sh.sel_more.iter().map(|a| self.pane_rect(g, *a)).filter(|r| r.show).collect() } else { vec![] };
+            let marks: Vec<RectVM> = if show {
+                sh.comments
+                    .keys()
+                    .map(|(r, c)| {
+                        let rg = sh.merges.iter().find(|m| m.r1 == *r && m.c1 == *c).copied().unwrap_or(Range::cell(*r, *c));
+                        self.pane_rect(g, rg)
+                    })
+                    .filter(|r| r.show)
+                    .map(|mut r| {
+                        r.x += r.w;
+                        r
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
+            let refs: Vec<RefBoxVM> = if show {
+                self.ref_boxes
+                    .iter()
+                    .filter_map(|b| {
+                        let rr = self.pane_rect(g, b.range);
+                        rr.show.then(|| RefBoxVM { x: rr.x, y: rr.y, w: rr.w, h: rr.h, color: super::rgb(b.colour.unwrap_or(match b.which { 0 => 0x16A34A, 1 => 0x7030A0, _ => 0x2F64D8 })), handle: b.colour.is_none(), tint: b.colour.is_some() })
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
             let actr = if !show_sel { self.pane_rect(g, act) } else { rv(false, 0.0, 0.0, 0.0, 0.0) };
             let mqr = match (&self.clip, self.marquee) {
                 (Some(clip), true) if clip.src_sheet == si => self.pane_rect(g, clip.range),
@@ -494,7 +567,7 @@ impl App {
             // fill handle in the pane holding the bottom-right corner
             let in_pane = (handle_range.r2 >= ra.freeze) == g.row_scroll && (handle_range.c2 >= ca.freeze) == g.col_scroll;
             let hr = self.pane_rect(g, handle_range);
-            let handle = if in_pane && hr.show && !full && self.edit.is_none() { rv(true, hr.x + hr.w - 4.0, hr.y + hr.h - 4.0, 7.0, 7.0) } else { rv(false, 0.0, 0.0, 0.0, 0.0) };
+            let handle = if in_pane && hr.show && !full && self.edit.is_none() && sh.sel_more.is_empty() { rv(true, hr.x + hr.w - 4.0, hr.y + hr.h - 4.0, 7.0, 7.0) } else { rv(false, 0.0, 0.0, 0.0, 0.0) };
             if handle.show {
                 handle_at = Some((g.x + g.ox + hr.x + hr.w, g.y + g.oy + hr.y + hr.h));
             }
@@ -524,6 +597,9 @@ impl App {
                 mq: mqr,
                 ghost,
                 handle,
+                extra: ModelRc::new(VecModel::from(extra)),
+                marks: ModelRc::new(VecModel::from(marks)),
+                refs: ModelRc::new(VecModel::from(refs)),
                 vlines: ModelRc::from(self.models.vl[i].clone()),
                 hlines: ModelRc::from(self.models.hl[i].clone()),
             };
@@ -563,6 +639,8 @@ impl App {
         self.update_scrollbars(&ca, &ra);
         self.render_outline(&l, &st);
         self.layout = l;
+        self.render_charts();
+        self.render_notes();
     }
 
     /// Scrollbars cover a standard working area (1000 rows x 100 columns) or the data, whichever
@@ -619,6 +697,8 @@ impl App {
         self.layout = l;
         // selection box for hover tests moves with the content
         self.render_grid_boxes_only();
+        self.render_charts();
+        self.render_notes();
     }
 
     fn render_grid_boxes_only(&mut self) {

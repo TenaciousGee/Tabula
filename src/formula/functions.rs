@@ -7,7 +7,7 @@ use crate::address::{MAX_COLS, MAX_ROWS, Range};
 use crate::numfmt::{self, excel_date, serial_to_naive, serial_to_ymd};
 use crate::value::{Value, XlError, compare_values, number_to_string, parse_number_text};
 use chrono::Datelike;
-use std::rc::Rc;
+use std::sync::Arc;
 
 type R<T> = Result<T, XlError>;
 
@@ -70,7 +70,7 @@ fn lift_evs(ctx: &Ctx, evs: &[EV], f: impl Fn(&[Value]) -> Value) -> EV {
         let vals: Vec<Value> = evs.iter().map(|e| ctx.scalar(e)).collect();
         return EV::V(f(&vals));
     }
-    let arrs: Vec<Rc<Arr>> = evs.iter().map(|e| ctx.to_arr(e)).collect();
+    let arrs: Vec<Arc<Arr>> = evs.iter().map(|e| ctx.to_arr(e)).collect();
     let rows = arrs.iter().map(|a| a.rows).max().unwrap();
     let cols = arrs.iter().map(|a| a.cols).max().unwrap();
     let mut data = Vec::with_capacity(rows * cols);
@@ -89,7 +89,7 @@ fn lift_evs(ctx: &Ctx, evs: &[EV], f: impl Fn(&[Value]) -> Value) -> EV {
             data.push(f(&vals));
         }
     }
-    EV::A(Rc::new(Arr::new(rows, cols, data)))
+    EV::A(Arc::new(Arr::new(rows, cols, data)))
 }
 
 fn num(v: &Value) -> R<f64> {
@@ -364,7 +364,7 @@ fn sum_kahan(v: &[f64]) -> f64 {
 
 /// Materialise several equally-shaped ranges; returns arrays plus the number of cells
 /// outside the trimmed area (all blank).
-fn aligned(ctx: &Ctx, evs: &[EV]) -> R<(Vec<Rc<Arr>>, f64)> {
+fn aligned(ctx: &Ctx, evs: &[EV]) -> R<(Vec<Arc<Arr>>, f64)> {
     let mut shape: Option<(u32, u32)> = None;
     let mut max_rows = 1u32;
     let mut max_cols = 1u32;
@@ -403,11 +403,11 @@ fn aligned(ctx: &Ctx, evs: &[EV]) -> R<(Vec<Rc<Arr>>, f64)> {
                             data[i * rg.cols() as usize + j] = a.get(i, j).clone();
                         }
                     }
-                    out.push(Rc::new(Arr::new(rg.rows() as usize, rg.cols() as usize, data)));
+                    out.push(Arc::new(Arr::new(rg.rows() as usize, rg.cols() as usize, data)));
                 }
             }
             EV::A(a) => out.push(a.clone()),
-            EV::V(v) => out.push(Rc::new(Arr::new(1, 1, vec![v.clone()]))),
+            EV::V(v) => out.push(Arc::new(Arr::new(1, 1, vec![v.clone()]))),
         }
     }
     let used = (out[0].rows * out[0].cols) as f64;
@@ -416,13 +416,43 @@ fn aligned(ctx: &Ctx, evs: &[EV]) -> R<(Vec<Rc<Arr>>, f64)> {
 }
 
 /// Evaluate a criteria function: returns matching row indexes and the outside-area blanks count.
-fn ifs_matches(ctx: &Ctx, pairs: &[(EV, Value)], extra_target: Option<&EV>) -> R<(Vec<usize>, Vec<Rc<Arr>>, f64)> {
+fn ifs_matches(ctx: &Ctx, pairs: &[(EV, Value)], extra_target: Option<&EV>) -> R<(Vec<usize>, Vec<Arc<Arr>>, f64)> {
     let mut evs: Vec<EV> = pairs.iter().map(|p| p.0.clone()).collect();
     if let Some(t) = extra_target {
         evs.push(t.clone());
     }
     let (arrs, extra) = aligned(ctx, &evs)?;
     let n = arrs[0].data.len();
+    // With an "equals" criterion on a reference, start from the matching rows in its index
+    // and check the other criteria on those rows only.
+    let crits: Vec<Criterion> = pairs.iter().map(|p| Criterion::parse(&p.1)).collect();
+    let mut best: Option<(usize, Arc<super::eval::CritIndex>, super::eval::LKey)> = None;
+    let mut best_len = usize::MAX;
+    for (k, (ev, _)) in pairs.iter().enumerate() {
+        if let (EV::R(s, r), Some(key)) = (ev, crits[k].eq_key()) {
+            let a = &arrs[k];
+            if a.rows == 0 || a.cols == 0 {
+                continue;
+            }
+            let rg = Range::new(r.r1, r.c1, r.r1 + a.rows as u32 - 1, r.c1 + a.cols as u32 - 1);
+            let ix = ctx.crit_index(*s, rg, a);
+            let len = ix.map.get(&key).map(|v| v.len()).unwrap_or(0);
+            if len < best_len {
+                best_len = len;
+                best = Some((k, ix, key));
+            }
+        }
+    }
+    if let Some((k0, ix, key)) = best {
+        let empty = Vec::new();
+        let list = ix.map.get(&key).unwrap_or(&empty);
+        let idx: Vec<usize> = list
+            .iter()
+            .map(|i| *i as usize)
+            .filter(|&i| i < n && crits.iter().enumerate().all(|(j, c)| j == k0 || c.matches(&arrs[j].data[i])))
+            .collect();
+        return Ok((idx, arrs, 0.0));
+    }
     let mut mask: Option<Vec<bool>> = None;
     for (k, (ev, cv)) in pairs.iter().enumerate() {
         let m = criteria_mask(ctx, ev, &arrs[k], cv);
@@ -443,22 +473,15 @@ fn ifs_matches(ctx: &Ctx, pairs: &[(EV, Value)], extra_target: Option<&EV>) -> R
 }
 
 /// Which cells of a criteria range match; memoised per recalculation for references.
-fn criteria_mask(ctx: &Ctx, ev: &EV, arr: &Arr, crit: &Value) -> Rc<Vec<bool>> {
+fn criteria_mask(ctx: &Ctx, ev: &EV, arr: &Arr, crit: &Value) -> Arc<Vec<bool>> {
     let key = match ev {
-        EV::R(s, r) => Some((*s, r.r1, r.c1, r.r1 + arr.rows as u32, r.c1 + arr.cols as u32, format!("{:?}", crit))),
+        EV::R(s, r) => Some(((*s, r.r1, r.c1, r.r1 + arr.rows as u32, r.c1 + arr.cols as u32), format!("{:?}", crit))),
         _ => None,
     };
-    if let Some(k) = &key {
-        if let Some(m) = ctx.ev.crit_cache.borrow().get(k) {
-            return m.clone();
-        }
-    }
-    let c = Criterion::parse(crit);
-    let m: Rc<Vec<bool>> = Rc::new(arr.data.iter().map(|v| c.matches(v)).collect());
-    if let Some(k) = key {
-        ctx.ev.crit_cache.borrow_mut().insert(k, m.clone());
-    }
-    m
+    ctx.cached_mask(key, || {
+        let c = Criterion::parse(crit);
+        arr.data.iter().map(|v| c.matches(v)).collect()
+    })
 }
 
 /// Lift over array criteria: e.g. SUMIFS(..., {"a","b"}) -> array result.
@@ -468,7 +491,7 @@ fn crit_lift(ctx: &Ctx, args: &[Expr], crit_positions: &[usize], f: impl Fn(&[EV
     if multi.is_empty() {
         return EV::V(f(&evs));
     }
-    let arrs: Vec<(usize, Rc<Arr>)> = multi.iter().map(|&i| (i, ctx.to_arr(&evs[i]))).collect();
+    let arrs: Vec<(usize, Arc<Arr>)> = multi.iter().map(|&i| (i, ctx.to_arr(&evs[i]))).collect();
     let rows = arrs.iter().map(|a| a.1.rows).max().unwrap();
     let cols = arrs.iter().map(|a| a.1.cols).max().unwrap();
     let mut data = Vec::new();
@@ -481,7 +504,7 @@ fn crit_lift(ctx: &Ctx, args: &[Expr], crit_positions: &[usize], f: impl Fn(&[EV
             data.push(f(&e2));
         }
     }
-    EV::A(Rc::new(Arr::new(rows, cols, data)))
+    EV::A(Arc::new(Arr::new(rows, cols, data)))
 }
 
 fn sumifs_core(ctx: &Ctx, evs: &[EV], mode: &str) -> Value {
@@ -1014,7 +1037,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
             if args.is_empty() {
                 return EV::err(XlError::Value);
             }
-            let arrs: Vec<Rc<Arr>> = args.iter().map(|a| ctx.to_arr(&ctx.eval(a))).collect();
+            let arrs: Vec<Arc<Arr>> = args.iter().map(|a| ctx.to_arr(&ctx.eval(a))).collect();
             let (r, c) = (arrs[0].rows, arrs[0].cols);
             if arrs.iter().any(|a| a.rows != r || a.cols != c) {
                 return EV::err(XlError::Value);
@@ -1262,7 +1285,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                         });
                     }
                 }
-                return EV::A(Rc::new(Arr::new(rows, cols, data)));
+                return EV::A(Arc::new(Arr::new(rows, cols, data)));
             }
             match ctx.scalar(&c).to_bool() {
                 Ok(true) => {
@@ -1313,7 +1336,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                     let x = &a.data[i];
                     if is_err(x) { b.get(i / a.cols, i % a.cols).clone() } else { x.clone() }
                 });
-                return EV::A(Rc::new(Arr::new(a.rows, a.cols, data.collect())));
+                return EV::A(Arc::new(Arr::new(a.rows, a.cols, data.collect())));
             }
             let s = ctx.scalar(&v);
             if is_err(&s) {
@@ -1759,7 +1782,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                     data.push(grid.get(r).and_then(|x| x.get(c)).map(|x| Value::Text(x.clone())).unwrap_or(Value::Error(XlError::NA)));
                 }
             }
-            EV::A(Rc::new(Arr::new(rows_n, cols, data)))
+            EV::A(Arc::new(Arr::new(rows_n, cols, data)))
         }
 
         // ---------------- Date & time ----------------
@@ -2022,12 +2045,12 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                         if r.rows() == 1 {
                             EV::num((r.r1 + 1) as f64)
                         } else {
-                            EV::A(Rc::new(Arr::new(r.rows() as usize, 1, (r.r1..=r.r2).map(|x| Value::Number((x + 1) as f64)).collect())))
+                            EV::A(Arc::new(Arr::new(r.rows() as usize, 1, (r.r1..=r.r2).map(|x| Value::Number((x + 1) as f64)).collect())))
                         }
                     } else if r.cols() == 1 {
                         EV::num((r.c1 + 1) as f64)
                     } else {
-                        EV::A(Rc::new(Arr::new(1, r.cols() as usize, (r.c1..=r.c2).map(|x| Value::Number((x + 1) as f64)).collect())))
+                        EV::A(Arc::new(Arr::new(1, r.cols() as usize, (r.c1..=r.c2).map(|x| Value::Number((x + 1) as f64)).collect())))
                     }
                 }
                 EV::V(Value::Error(e)) => EV::err(e),
@@ -2098,12 +2121,17 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
             if (vertical && rrows != lrows) || (!vertical && rcols != lcols) {
                 return EV::err(XlError::Value);
             }
-            let items = ctx.to_arr(&la_ev).data.clone();
+            let items = ctx.to_arr(&la_ev);
+            let index = if mm == 0 && (sm == 1 || sm == -1) { ctx.lookup_index(&la_ev) } else { None };
             let lookup_one = |x: &Value| -> EV {
                 if let Value::Error(e) = x {
                     return EV::err(*e);
                 }
-                match xmatch_core(x, &items, mm, sm) {
+                let found = match &index {
+                    Some(ix) => Ok(super::eval::lookup_key(x).and_then(|k| ix.map.get(&k)).map(|p| if sm == -1 { p.1 as usize } else { p.0 as usize })),
+                    None => xmatch_core(x, &items.data, mm, sm),
+                };
+                match found {
                     Err(e) => EV::err(e),
                     Ok(Some(i)) => match &ra_ev {
                         EV::R(s, r) => {
@@ -2116,9 +2144,9 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                         other => {
                             let a = ctx.to_arr(other);
                             if vertical {
-                                EV::A(Rc::new(Arr::new(1, a.cols, (0..a.cols).map(|c| a.get(i, c).clone()).collect())))
+                                EV::A(Arc::new(Arr::new(1, a.cols, (0..a.cols).map(|c| a.get(i, c).clone()).collect())))
                             } else {
-                                EV::A(Rc::new(Arr::new(a.rows, 1, (0..a.rows).map(|r| a.get(r, i).clone()).collect())))
+                                EV::A(Arc::new(Arr::new(a.rows, 1, (0..a.rows).map(|r| a.get(r, i).clone()).collect())))
                             }
                         }
                     },
@@ -2134,18 +2162,20 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
             if is_multi(&lv) {
                 let la = ctx.to_arr(&lv);
                 let data = la.data.iter().map(|x| ctx.scalar(&lookup_one(x))).collect();
-                return EV::A(Rc::new(Arr::new(la.rows, la.cols, data)));
+                return EV::A(Arc::new(Arr::new(la.rows, la.cols, data)));
             }
             lookup_one(&ctx.scalar(&lv))
         }
         "XMATCH" => {
             argc!(args, 2, 4);
-            let la = ctx.to_arr(&ctx.eval(&args[1]));
+            let la_ev = ctx.eval(&args[1]);
+            let la = ctx.to_arr(&la_ev);
             let Some(items) = vector_of(&la) else { return EV::err(XlError::Value) };
             let mm = if args.len() > 2 { tryv!(opt_num(&[ctx.eval_scalar(&args[2])], 0, 0.0)) as i32 } else { 0 };
             let sm = if args.len() > 3 { tryv!(opt_num(&[ctx.eval_scalar(&args[3])], 0, 1.0)) as i32 } else { 1 };
+            let index = if mm == 0 && (sm == 1 || sm == -1) { ctx.lookup_index(&la_ev) } else { None };
             let lv = ctx.eval(&args[0]);
-            ctx.map1(lv, |x| match xmatch_core(x, &items, mm, sm) {
+            ctx.map1(lv, |x| match index.as_ref().map(|ix| Ok(super::eval::lookup_key(x).and_then(|k| ix.map.get(&k)).map(|p| if sm == -1 { p.1 as usize } else { p.0 as usize }))).unwrap_or_else(|| xmatch_core(x, &items, mm, sm)) {
                 Ok(Some(i)) => Value::Number((i + 1) as f64),
                 Ok(None) => Value::Error(XlError::NA),
                 Err(e) => Value::Error(e),
@@ -2153,15 +2183,20 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
         }
         "MATCH" => {
             argc!(args, 2, 3);
-            let la = ctx.to_arr(&ctx.eval(&args[1]));
+            let la_ev = ctx.eval(&args[1]);
+            let la = ctx.to_arr(&la_ev);
             let Some(items) = vector_of(&la) else { return EV::err(XlError::NA) };
             let mt = if args.len() > 2 { tryv!(opt_num(&[ctx.eval_scalar(&args[2])], 0, 1.0)) } else { 1.0 };
+            let index = if mt == 0.0 { ctx.lookup_index(&la_ev) } else { None };
             let lv = ctx.eval(&args[0]);
             ctx.map1(lv, |x| {
                 if let Value::Error(e) = x {
                     return Value::Error(*e);
                 }
-                let r = if mt == 0.0 {
+                let wild = matches!(x, Value::Text(t) if has_wildcards(t));
+                let r = if let (Some(ix), false) = (&index, wild) {
+                    super::eval::lookup_key(x).and_then(|k| ix.map.get(&k)).map(|p| p.0 as usize)
+                } else if mt == 0.0 {
                     items.iter().position(|it| lookup_eq(x, it, true) && (same_type(x, it) || matches!((x, it), (Value::Empty, Value::Empty))))
                 } else {
                     binary_search(&items, x, mt < 0.0)
@@ -2190,13 +2225,22 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
             if idx as usize > full_width {
                 return EV::err(XlError::Ref);
             }
-            let items: Vec<Value> = (0..n_items).map(|i| if vert { arr.get(i, 0).clone() } else { arr.get(0, i).clone() }).collect();
+            let index = match (&tbl, approx) {
+                (EV::R(s, r), false) => ctx.lookup_index(&EV::R(*s, if vert { Range::new(r.r1, r.c1, r.r2, r.c1) } else { Range::new(r.r1, r.c1, r.r1, r.c2) })),
+                _ => None,
+            };
+            let items: Vec<Value> = if index.is_some() { Vec::new() } else { (0..n_items).map(|i| if vert { arr.get(i, 0).clone() } else { arr.get(0, i).clone() }).collect() };
             let lv = ctx.eval(&args[0]);
             ctx.map1(lv, |x| {
                 if let Value::Error(e) = x {
                     return Value::Error(*e);
                 }
-                let pos = if approx { binary_search(&items, x, false) } else { items.iter().position(|it| lookup_eq(x, it, true) && same_type(x, it)) };
+                let wild = matches!(x, Value::Text(t) if has_wildcards(t));
+                let pos = if let (Some(ix), false) = (&index, wild) {
+                    super::eval::lookup_key(x).and_then(|k| ix.map.get(&k)).map(|p| p.0 as usize).filter(|i| *i < n_items)
+                } else if index.is_some() {
+                    (0..n_items).map(|i| if vert { arr.get(i, 0) } else { arr.get(0, i) }).position(|it| lookup_eq(x, it, true) && same_type(x, it))
+                } else if approx { binary_search(&items, x, false) } else { items.iter().position(|it| lookup_eq(x, it, true) && same_type(x, it)) };
                 match pos {
                     Some(i) => {
                         let j = idx as usize - 1;
@@ -2257,8 +2301,8 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                     let arr = ctx.to_arr(&a);
                     match (r, c) {
                         (0, 0) => EV::A(arr),
-                        (0, c) => EV::A(Rc::new(Arr::new(arr.rows, 1, (0..arr.rows).map(|i| arr.get(i, c as usize - 1).clone()).collect()))),
-                        (r, 0) => EV::A(Rc::new(Arr::new(1, arr.cols, (0..arr.cols).map(|j| arr.get(r as usize - 1, j).clone()).collect()))),
+                        (0, c) => EV::A(Arc::new(Arr::new(arr.rows, 1, (0..arr.rows).map(|i| arr.get(i, c as usize - 1).clone()).collect()))),
+                        (r, 0) => EV::A(Arc::new(Arr::new(1, arr.cols, (0..arr.cols).map(|j| arr.get(r as usize - 1, j).clone()).collect()))),
                         (r, c) => EV::V(arr.get(r as usize - 1, c as usize - 1).clone()),
                     }
                 }
@@ -2301,7 +2345,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                     data.push(a.get(r, c).clone());
                 }
             }
-            EV::A(Rc::new(Arr::new(a.cols, a.rows, data)))
+            EV::A(Arc::new(Arr::new(a.cols, a.rows, data)))
         }
         "UNIQUE" => {
             argc!(args, 1, 3);
@@ -2332,14 +2376,14 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                         data.push(a.get(r, i).clone());
                     }
                 }
-                EV::A(Rc::new(Arr::new(m, picked.len(), data)))
+                EV::A(Arc::new(Arr::new(m, picked.len(), data)))
             } else {
                 for &i in &picked {
                     for c in 0..m {
                         data.push(a.get(i, c).clone());
                     }
                 }
-                EV::A(Rc::new(Arr::new(picked.len(), m, data)))
+                EV::A(Arc::new(Arr::new(picked.len(), m, data)))
             }
         }
         "FILTER" => {
@@ -2369,14 +2413,14 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                         data.push(a.get(r, c).clone());
                     }
                 }
-                EV::A(Rc::new(Arr::new(keep.len(), a.cols, data)))
+                EV::A(Arc::new(Arr::new(keep.len(), a.cols, data)))
             } else {
                 for r in 0..a.rows {
                     for &c in &keep {
                         data.push(a.get(r, c).clone());
                     }
                 }
-                EV::A(Rc::new(Arr::new(a.rows, keep.len(), data)))
+                EV::A(Arc::new(Arr::new(a.rows, keep.len(), data)))
             }
         }
         "SORT" => {
@@ -2409,7 +2453,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                     }
                 }
             }
-            EV::A(Rc::new(Arr::new(a.rows, a.cols, data)))
+            EV::A(Arc::new(Arr::new(a.rows, a.cols, data)))
         }
         "SEQUENCE" => {
             argc!(args, 1, 4);
@@ -2421,7 +2465,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                 return EV::err(XlError::Calc);
             }
             let data = (0..r * c).map(|i| Value::Number(st + step * i as f64)).collect();
-            EV::A(Rc::new(Arr::new(r as usize, c as usize, data)))
+            EV::A(Arc::new(Arr::new(r as usize, c as usize, data)))
         }
 
         // ---------------- Financial ----------------

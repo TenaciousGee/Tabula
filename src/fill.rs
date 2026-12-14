@@ -6,7 +6,7 @@ use crate::formula::refs::shift_formula;
 use crate::numfmt::{is_date_format, serial_to_ymd};
 use crate::value::{Value, round15};
 use crate::workbook::{Cell, Workbook};
-use std::rc::Rc;
+use std::sync::Arc;
 
 const LISTS: &[&[&str]] = &[
     &["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
@@ -306,7 +306,7 @@ pub fn autofill(wb: &mut Workbook, sheet: usize, src: Range, dst: Range, ctrl: b
                         cell.ast = None;
                     } else if let Some(f) = &t.formula {
                         let nf = shift_formula(f, tr as i64 - sr as i64, tc as i64 - sc as i64);
-                        cell.ast = crate::formula::parse(&nf).ok().map(Rc::new);
+                        cell.ast = crate::formula::parse(&nf).ok().map(Arc::new);
                         cell.formula = Some(nf);
                         cell.value = Value::Empty;
                     }

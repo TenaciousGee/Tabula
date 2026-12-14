@@ -198,6 +198,13 @@ pub fn parse_number_text(s: &str) -> Option<(f64, InputFormat)> {
     if t.is_empty() {
         return None;
     }
+    // quick rejections: every number has a digit, and a word such as "K0001" isn't a date
+    if !t.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if t.as_bytes()[0].is_ascii_alphabetic() && !t.contains([' ', '-', '/', ',', '.']) && !(t.len() > 1 && t[1..].starts_with(|c: char| c.is_ascii_digit()) && t.starts_with(['e', 'E'])) {
+        return None;
+    }
     // Plain number
     if let Some(n) = parse_plain(t) {
         let fmt = if t.to_ascii_uppercase().contains('E') && !t.starts_with('£') { InputFormat::Scientific } else { InputFormat::None };

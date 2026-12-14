@@ -49,7 +49,7 @@ impl CellRef {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Range {
     pub r1: u32,
     pub c1: u32,

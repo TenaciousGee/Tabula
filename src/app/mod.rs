@@ -2,11 +2,20 @@
 
 pub mod commands;
 pub mod dialogs;
+pub mod filedlg;
 pub mod keys;
+pub mod objects;
+pub mod chartfmt;
+pub mod notes;
+pub mod printing;
+pub mod links_ui;
+pub mod formula_hl;
+pub mod validation_ui;
+pub mod settings;
 pub mod render;
 
 use crate::{AppWindow, Dlg, State};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 use tabula::address::{MAX_COLS, MAX_ROWS, Range};
 use tabula::ops::Clip;
@@ -42,6 +51,18 @@ pub enum Drag {
     RowSel(u32),
     ColResize { col: u32, start: f32, orig: f32 },
     RowResize { row: u32, start: f32, orig: f32 },
+    /// resizing a chart data range by its handle: series, which range (0 name, 1 categories, 2 values), fixed corner
+    RefResize { series: usize, which: u8, r1: u32, c1: u32 },
+}
+
+/// A chart data range drawn on the sheet while its chart is selected.
+#[derive(Clone, Debug)]
+pub struct RefBox {
+    pub range: Range,
+    pub series: usize,
+    pub which: u8,
+    /// Colour of a formula reference (None: chart range colours by `which`).
+    pub colour: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +158,47 @@ pub struct App {
     pub tc: TcState,
     pub sheet_list: Vec<usize>,
     pub last_active: Option<usize>,
+    pub fd_dir: std::path::PathBuf,
+    pub fd_entries: Vec<std::path::PathBuf>,
+    pub fd_places: Vec<std::path::PathBuf>,
+    pub fd_then_pending: bool,
+    pub fd_pending_path: Option<std::path::PathBuf>,
+    // charts and PivotTables
+    pub sel_chart: Option<usize>,
+    /// True while Ctrl+clicking adds another area to the selection.
+    pub adding_area: bool,
+    /// Selected element of the selected chart (and data point).
+    pub chart_el: Option<(tabula::chart::Element, Option<usize>)>,
+    pub fmt_pane: bool,
+    pub fmt_key: String,
+    pub fmt_error: String,
+    // notes
+    pub note_edit: Option<(usize, u32, u32)>,
+    pub note_hover: Option<(u32, u32)>,
+    pub show_all_notes: bool,
+    // chart data ranges on the sheet, and picking a range for a Format pane field
+    pub ref_boxes: Vec<RefBox>,
+    pub ref_pick: Option<String>,
+    pub print_pages: Vec<tabula::print::Page>,
+    pub print_page: usize,
+    pub print_printers: Vec<String>,
+    pub links_list: Vec<tabula::links::LinkSource>,
+    pub links_sel: usize,
+    pub formula_refs: Vec<formula_hl::RefSpan>,
+    pub dv_pending: Option<validation_ui::PendingEntry>,
+    pub dv_circles: Vec<(usize, u32, u32)>,
+    pub dv_items: Vec<tabula::value::Value>,
+    pub settings: settings::Settings,
+    pub settings_before: Option<settings::Settings>,
+    pub desktop: settings::Desktop,
+    pub sheet_colours: settings::SheetColours,
+    /// Bumped on every change to the workbook (drives chart redraws).
+    pub rev: u64,
+    pub sel_chart_sheet: usize,
+    pub chart_cache: Vec<Option<objects::ChartCache>>,
+    pub chart_clip: Option<tabula::chart::Chart>,
+    pub pivot_fieldlist: bool,
+    pub pivot_ui: objects::PivotUi,
 }
 
 #[derive(Default, Clone)]
@@ -156,6 +218,9 @@ pub struct Models {
     pub colh_s: Rc<VecModel<crate::HeaderVM>>,
     pub rowh_f: Rc<VecModel<crate::HeaderVM>>,
     pub rowh_s: Rc<VecModel<crate::HeaderVM>>,
+    pub charts_s: Rc<VecModel<crate::ChartVM>>,
+    pub charts_f: Rc<VecModel<crate::ChartVM>>,
+    pub pf_fields: Rc<VecModel<crate::PivotFieldVM>>,
 }
 
 
@@ -169,6 +234,9 @@ impl App {
             colh_s: Rc::new(VecModel::default()),
             rowh_f: Rc::new(VecModel::default()),
             rowh_s: Rc::new(VecModel::default()),
+            charts_s: Rc::new(VecModel::default()),
+            charts_f: Rc::new(VecModel::default()),
+            pf_fields: Rc::new(VecModel::default()),
         };
         {
             let st = ui.global::<State>();
@@ -180,6 +248,9 @@ impl App {
             st.set_col_headers(ModelRc::from(models.colh_s.clone()));
             st.set_row_headers_f(ModelRc::from(models.rowh_f.clone()));
             st.set_row_headers(ModelRc::from(models.rowh_s.clone()));
+            st.set_charts_s(ModelRc::from(models.charts_s.clone()));
+            st.set_charts_f(ModelRc::from(models.charts_f.clone()));
+            st.set_pf_fields(ModelRc::from(models.pf_fields.clone()));
         }
         let mut fn_all: Vec<String> = tabula::formula::functions::FUNCTION_NAMES.iter().map(|s| s.to_string()).collect();
         fn_all.sort();
@@ -230,6 +301,41 @@ impl App {
             tc: TcState::default(),
             sheet_list: vec![],
             last_active: None,
+            fd_dir: std::path::PathBuf::from("/"),
+            fd_entries: vec![],
+            fd_places: vec![],
+            fd_then_pending: false,
+            fd_pending_path: None,
+            sel_chart: None,
+            adding_area: false,
+            chart_el: None,
+            fmt_pane: false,
+            fmt_key: String::new(),
+            fmt_error: String::new(),
+            note_edit: None,
+            note_hover: None,
+            show_all_notes: false,
+            ref_boxes: vec![],
+            ref_pick: None,
+            print_pages: vec![],
+            print_page: 0,
+            print_printers: vec![],
+            links_list: vec![],
+            links_sel: 0,
+            formula_refs: vec![],
+            dv_pending: None,
+            dv_circles: vec![],
+            dv_items: vec![],
+            settings: settings::Settings::load(),
+            settings_before: None,
+            desktop: Default::default(),
+            sheet_colours: Default::default(),
+            rev: 0,
+            sel_chart_sheet: 0,
+            chart_cache: vec![],
+            chart_clip: None,
+            pivot_fieldlist: true,
+            pivot_ui: objects::PivotUi::default(),
         }
     }
 
@@ -246,12 +352,31 @@ impl App {
         Range::new(sh.sel_anchor.0, sh.sel_anchor.1, sh.sel_end.0, sh.sel_end.1)
     }
 
+    /// Every area of the selection, earlier Ctrl-selected areas first, the current one last.
+    pub fn sel_areas(&self) -> Vec<Range> {
+        let mut v = self.wb.sheet().sel_more.clone();
+        v.push(self.sel());
+        v
+    }
+
+    pub fn multi_area(&self) -> bool {
+        !self.wb.sheet().sel_more.is_empty()
+    }
+
+    /// Start a new selection area with Ctrl held, keeping the existing ones.
+    pub fn begin_area(&mut self) {
+        let prev = self.sel_areas();
+        self.adding_area = true;
+        self.wb.sheet_mut().sel_more = prev;
+    }
+
     pub fn cursor(&self) -> (u32, u32) {
         self.wb.sheet().cursor
     }
 
     /// Record an undo point before a mutation.
     pub fn checkpoint(&mut self) {
+        self.rev += 1;
         let snap = self.wb.clone();
         self.undo.push(snap);
         let cells: usize = self.wb.sheets.iter().map(|s| s.cells.len()).sum();
@@ -264,6 +389,7 @@ impl App {
     }
 
     pub fn undo(&mut self) {
+        self.rev += 1;
         if let Some(prev) = self.undo.pop() {
             let cur = std::mem::replace(&mut self.wb, prev);
             let (path, active) = (cur.path.clone(), cur.active);
@@ -276,6 +402,7 @@ impl App {
     }
 
     pub fn redo(&mut self) {
+        self.rev += 1;
         if let Some(next) = self.redo.pop() {
             let cur = std::mem::replace(&mut self.wb, next);
             let path = cur.path.clone();
@@ -288,7 +415,11 @@ impl App {
     }
 
     pub fn set_selection(&mut self, anchor: (u32, u32), end: (u32, u32), cursor: (u32, u32)) {
+        let adding = self.adding_area;
         let sh = self.wb.sheet_mut();
+        if !adding {
+            sh.sel_more.clear();
+        }
         sh.sel_anchor = anchor;
         sh.sel_end = end;
         sh.cursor = cursor;
@@ -387,8 +518,13 @@ impl App {
 
     /// Push everything to the UI.
     pub fn refresh(&mut self) {
+        let t = std::time::Instant::now();
         self.render_grid();
+        let tg = t.elapsed();
         self.render_chrome();
+        if tabula::profiling() {
+            eprintln!("refresh: grid {:.2?}, chrome {:.2?}", tg, t.elapsed() - tg);
+        }
     }
 
     /// Scroll the sheet-tab strip so the active sheet's tab is visible.
@@ -410,6 +546,7 @@ impl App {
             self.last_active = Some(self.wb.active);
             self.ensure_tab_visible();
         }
+        self.render_objects_chrome();
         let ui = self.ui();
         let st = ui.global::<State>();
         let si = self.wb.active;
@@ -421,12 +558,18 @@ impl App {
             .skip(self.tab_first)
             .map(|i| {
                 let s = &self.wb.sheets[i];
-                crate::TabVM { name: s.name.clone().into(), active: i == si, color: rgb(s.tab_color.unwrap_or(0)), has_color: s.tab_color.is_some(), index: i as i32 }
+                crate::TabVM { name: s.name.clone().into(), active: i == si, color: rgb(s.tab_color.unwrap_or(0)), has_color: s.tab_color.is_some(), index: i as i32, text_color: rgb(s.tab_color.map(settings::contrast_text).unwrap_or(0)) }
             })
             .collect();
         st.set_tabs(ModelRc::new(VecModel::from(tabs)));
         st.set_title(self.file_title().into());
         st.set_can_undo(!self.undo.is_empty());
+        st.set_manual_calc(self.wb.manual_calc);
+        st.set_calc_pending(self.wb.manual_calc && self.wb.calc_pending);
+        st.set_show_all_notes(self.show_all_notes);
+        st.set_has_note(sh.comments.contains_key(&sh.cursor));
+        st.set_pl_gridlines(sh.page.gridlines);
+        st.set_pl_headings(sh.page.headings);
         st.set_can_redo(!self.redo.is_empty());
         // name box & formula bar
         let (cr, cc) = sh.cursor;
@@ -486,7 +629,17 @@ impl App {
         st.set_mode(mode.into());
         let mut status = self.status.clone();
         if self.wb.circular && status.is_empty() {
-            status = "Circular References".into();
+            // as Excel: name a cell in the loop, with its sheet if it's on another one
+            status = match self.wb.circular_cells.first() {
+                Some(&(s, r, c)) if s < self.wb.sheets.len() => {
+                    let a = format!("{}{}", tabula::address::col_to_letters(c), r + 1);
+                    if s == self.wb.active { format!("Circular References: {}", a) } else { format!("Circular References: {}!{}", self.wb.sheets[s].name, a) }
+                }
+                _ => "Circular References".into(),
+            };
+            if self.wb.iterate {
+                status.push_str("  (iterative calculation is on)");
+            }
         }
         if self.marquee && status.is_empty() {
             status = "Select destination and press ENTER or choose Paste".into();
@@ -518,35 +671,31 @@ impl App {
     }
 
     fn selection_stats(&self) -> String {
-        let sel = self.sel();
-        if sel.rows() == 1 && sel.cols() == 1 {
+        let areas = self.sel_areas();
+        if areas.len() == 1 && areas[0].rows() == 1 && areas[0].cols() == 1 {
             return String::new();
         }
         let sh = self.wb.sheet();
         let mut sum = 0.0;
         let mut n_num = 0;
         let mut count = 0;
-        let keys = tabula::ops::cells_in(sh, sel);
-        for (r, c) in keys {
-            if sh.row_hidden(r) {
-                continue;
-            }
-            if let Some(v) = sh.value_ref(r, c) {
-                if !v.is_empty() {
-                    count += 1;
+        // overlapping areas count each cell once
+        let mut seen: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+        for sel in &areas {
+            let mut keys = tabula::ops::cells_in(sh, *sel);
+            keys.extend(sh.spill.keys().filter(|(r, c)| sel.contains(*r, *c) && sh.get(*r, *c).is_none()).copied());
+            for (r, c) in keys {
+                if sh.row_hidden(r) || !seen.insert((r, c)) {
+                    continue;
                 }
-                if let tabula::value::Value::Number(n) = v {
-                    sum += n;
-                    n_num += 1;
-                }
-            }
-        }
-        for ((r, c), v) in sh.spill.iter() {
-            if sel.contains(*r, *c) && sh.get(*r, *c).is_none() {
-                count += 1;
-                if let tabula::value::Value::Number(n) = v {
-                    sum += n;
-                    n_num += 1;
+                if let Some(v) = sh.value_ref(r, c) {
+                    if !v.is_empty() {
+                        count += 1;
+                    }
+                    if let tabula::value::Value::Number(n) = v {
+                        sum += n;
+                        n_num += 1;
+                    }
                 }
             }
         }
@@ -663,7 +812,7 @@ pub fn numfmt_name(f: &str) -> String {
     "Custom".into()
 }
 
-fn config_dir() -> std::path::PathBuf {
+pub(crate) fn config_dir() -> std::path::PathBuf {
     let base = std::env::var("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config"));
     base.join("tabula")
 }

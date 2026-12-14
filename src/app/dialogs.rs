@@ -360,7 +360,9 @@ impl App {
         let merge = d.get_fc_merge();
         self.checkpoint();
         let si = self.wb.active;
-        let sel = self.sel();
+        let areas = self.sel_areas();
+        let multi = areas.len() > 1;
+        for sel in areas {
         ops::modify_style(&mut self.wb, si, sel, |s| {
             s.num_fmt = code.clone();
             s.h_align = h;
@@ -396,10 +398,16 @@ impl App {
         }
         let sh = self.wb.sheet_mut();
         let had = sh.merges.iter().any(|m| m.intersect(&sel).is_some());
-        if merge && !had && sel.rows() * sel.cols() > 1 && !sel.is_full_cols() && !sel.is_full_rows() {
+        if multi && merge && !had {
+            // Excel merges each area of a multiple selection separately
+            if sel.rows() * sel.cols() > 1 && !sel.is_full_cols() && !sel.is_full_rows() {
+                sh.merges.push(sel);
+            }
+        } else if merge && !had && sel.rows() * sel.cols() > 1 && !sel.is_full_cols() && !sel.is_full_rows() {
             sh.merges.push(sel);
         } else if !merge && had {
             sh.merges.retain(|m| m.intersect(&sel).is_none());
+        }
         }
         self.after_change();
     }
@@ -705,12 +713,18 @@ impl App {
 
     /// Dialog OK/cancel and dialog-specific commands. Returns false if unknown.
     pub fn dialog_command(&mut self, cmd: &str) -> bool {
+        if cmd.starts_with("fd-") {
+            return self.fd_command(cmd);
+        }
         let ui = self.ui();
         let d = ui.global::<Dlg>();
         let st = ui.global::<State>();
         let si = self.wb.active;
         match cmd {
             "dialog-cancel" => {
+                if st.get_dialog() == "file" {
+                    self.fd_cancelled();
+                }
                 st.set_dialog("".into());
                 self.focus_grid();
             }
@@ -1042,7 +1056,9 @@ impl App {
                         let i: usize = p[7..].parse().unwrap_or(0);
                         self.rename_sheet(i, &text);
                     }
-                    _ => {}
+                    p => {
+                        self.object_input(p, &text);
+                    }
                 }
                 self.focus_grid();
             }
@@ -1051,6 +1067,12 @@ impl App {
                 match self.confirm.take().as_deref() {
                     Some("move") => self.finish_move(),
                     Some("tc") => self.finish_tc(),
+                    Some(c) if c.starts_with("pivot-replace:") => self.confirm_pivot_replace(c),
+                    Some("fd-overwrite") => {
+                        if let Some(p) = self.fd_pending_path.take() {
+                            self.fd_finish_save(p);
+                        }
+                    }
                     _ => {}
                 }
                 self.focus_grid();
@@ -1061,6 +1083,9 @@ impl App {
                     if let Some(p) = self.pending.take() {
                         self.run_pending(p);
                     }
+                } else if st.get_dialog() == "file" {
+                    // built-in Save As is open: continue the pending close/exit after it saves
+                    self.fd_then_pending = true;
                 }
             }
             "msg-nosave" => {
@@ -1072,6 +1097,10 @@ impl App {
             }
             "msg-cancel" => {
                 st.set_dialog("".into());
+                if self.confirm.as_deref() == Some("fd-overwrite") {
+                    self.fd_pending_path = None;
+                    self.fd_cancelled();
+                }
                 self.pending = None;
                 self.confirm = None;
                 self.pending_move = None;
@@ -1145,16 +1174,22 @@ impl App {
         }
         self.checkpoint();
         self.wb.sheets[i].name = new.to_string();
+        self.wb.for_each_ref_mut(|r| {
+            if r.sheet.eq_ignore_ascii_case(&old) {
+                r.sheet = new.to_string();
+            }
+            true
+        });
         for s in self.wb.sheets.iter_mut() {
-            for cell in s.cells.values_mut() {
+            s.cells.for_each_mut(|_, cell| {
                 if let Some(f) = &cell.formula {
                     let nf = tabula::formula::refs::rename_sheet(f, &old, new);
                     if nf != *f {
-                        cell.ast = tabula::formula::parse(&nf).ok().map(std::rc::Rc::new);
+                        cell.ast = tabula::formula::parse(&nf).ok().map(std::sync::Arc::new);
                         cell.formula = Some(nf);
                     }
                 }
-            }
+            });
         }
         self.refresh();
     }

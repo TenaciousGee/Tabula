@@ -1,5 +1,8 @@
 //! Tabula — a fast, focused spreadsheet for accountants. Rust + Slint.
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 slint::include_modules!();
 
 mod app;
@@ -14,8 +17,15 @@ fn mods(e: &slint::private_unstable_api::re_exports::KeyEvent) -> Mods {
     Mods { ctrl: e.modifiers.control, shift: e.modifiers.shift, alt: e.modifiers.alt }
 }
 
+fn tabula_desktop() -> app::settings::Desktop {
+    app::settings::desktop()
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
+    // the window's app id matches the installed tabula.desktop, so desktops (KDE, GNOME) show
+    // Tabula's icon on the title bar and task bar rather than a generic one
+    let _ = slint::set_xdg_app_id("tabula");
     let mut wb = tabula::workbook::Workbook::new();
     let arg = std::env::args().nth(1).map(std::path::PathBuf::from);
     let mut open_err = None;
@@ -28,12 +38,32 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
     let app = Rc::new(RefCell::new(App::new(&ui, wb)));
+    // theme: from Settings, following the desktop's light/dark choice and accent colour
+    {
+        let mut a = app.borrow_mut();
+        a.desktop = tabula_desktop();
+        a.apply_theme();
+    }
+    let theme_timer = slint::Timer::default();
+    {
+        let a = app.clone();
+        theme_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(3), move || {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                if a.poll_desktop() {
+                    a.refresh();
+                }
+            }
+        });
+    }
     {
         let mut a = app.borrow_mut();
         if let Some(p) = &arg {
             if a.wb.path.is_some() {
                 a.add_recent(p);
             }
+        }
+        if a.wb.path.is_some() {
+            a.note_links();
         }
         if let Some(e) = open_err {
             a.message("Tabula", &e);
@@ -59,6 +89,48 @@ fn main() -> Result<(), slint::PlatformError> {
     api.on_command(with!(a, move |cmd| {
         if let Ok(mut a) = a.try_borrow_mut() {
             a.command(&cmd);
+        }
+    }));
+    api.on_chart_select(with!(a, move |i| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.chart_select(i);
+        }
+    }));
+    api.on_chart_click(with!(a, move |i, x, y, dbl| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.chart_click(i, x, y, dbl);
+        }
+    }));
+    api.on_fmt_set(with!(a, move |k, v| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.fmt_set(&k, &v);
+        }
+    }));
+    api.on_chart_move(with!(a, move |i, dx, dy| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.chart_move(i, dx, dy);
+        }
+    }));
+    api.on_chart_resize(with!(a, move |i, gx, gy, gw, gh| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.chart_resize(i, gx, gy, gw, gh);
+        }
+    }));
+    api.on_pivot_check(with!(a, move |col, on| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.pivot_check(col, on);
+            a.refresh();
+        }
+    }));
+    api.on_pivot_drop(with!(a, move |sa, si, da, y| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.pivot_drop(sa, si, da, y);
+            a.refresh();
+        }
+    }));
+    dlg.on_pf_toggle(with!(a, move |i| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.pf_toggle(i);
         }
     }));
     api.on_menu_cmd(with!(a, move |cmd| {
@@ -90,6 +162,15 @@ fn main() -> Result<(), slint::PlatformError> {
     api.on_grid_pointer(with!(a, move |kind, x, y, shift, ctrl, _right| {
         if let Ok(mut a) = a.try_borrow_mut() {
             a.grid_pointer(&kind, x, y, shift, ctrl);
+            if kind == "up" && a.ref_pick.is_some() {
+                a.finish_ref_pick();
+                a.refresh();
+            }
+        }
+    }));
+    api.on_grid_hover(with!(a, move |x, y| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.grid_hover(x, y);
         }
     }));
     api.on_grid_scroll(with!(a, move |dx, dy, ctrl, shift| {
@@ -97,9 +178,9 @@ fn main() -> Result<(), slint::PlatformError> {
             a.grid_scroll(dx, dy, ctrl, shift);
         }
     }));
-    api.on_header_pointer(with!(a, move |kind, is_col, x, y, shift, _ctrl| {
+    api.on_header_pointer(with!(a, move |kind, is_col, x, y, shift, ctrl| {
         if let Ok(mut a) = a.try_borrow_mut() {
-            a.header_pointer(&kind, is_col, x, y, shift);
+            a.header_pointer(&kind, is_col, x, y, shift, ctrl);
         }
     }));
     api.on_header_hover(with!(a, move |is_col, pos| {
@@ -260,6 +341,18 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }));
     dlg.on_palette_pick(|_, _| {});
+    dlg.on_fd_activate(with!(a, move |i| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.fd_activate(i.max(0) as usize);
+            a.refresh();
+        }
+    }));
+    dlg.on_fd_place(with!(a, move |i| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.fd_place(i.max(0) as usize);
+            a.refresh();
+        }
+    }));
 
     // "palette-tab" menu entry opens the tab colour palette
     // close request: prompt to save

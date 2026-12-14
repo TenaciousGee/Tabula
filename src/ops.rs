@@ -6,7 +6,7 @@ use crate::formula::refs::{self, Axis};
 use crate::value::{Value, compare_values};
 use crate::workbook::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // Clipboard
@@ -207,7 +207,7 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
                         }
                         PasteWhat::ColumnWidths => {}
                     }
-                    new.ast = new.formula.as_ref().and_then(|f| crate::formula::parse(f).ok().map(Rc::new));
+                    new.ast = new.formula.as_ref().and_then(|f| crate::formula::parse(f).ok().map(Arc::new));
                     let sh = &mut wb.sheets[dest_sheet];
                     if new.is_blank() && new.style == 0 {
                         sh.cells.remove(&(r, c));
@@ -227,7 +227,7 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
             let own = wb.sheets[si].name.clone();
             let keys: Vec<(u32, u32)> = wb.sheets[si].cells.iter().filter(|(_, c)| c.formula.is_some()).map(|(k, _)| *k).collect();
             for k in keys {
-                let f = wb.sheets[si].cells[&k].formula.clone().unwrap();
+                let f = wb.sheets[si].cells.get(&k).unwrap().formula.clone().unwrap();
                 let nf = crate::formula::parser::rewrite_refs(&f, |rt| {
                     let sheet = rt.sheet.clone().unwrap_or(own.clone());
                     let mut n = rt.clone();
@@ -363,7 +363,7 @@ pub fn modify_style(wb: &mut Workbook, sheet: usize, r: Range, f: impl Fn(&mut S
             }
         }
         for k in existing {
-            let cur = wb.sheets[sheet].cells[&k].style;
+            let cur = wb.sheets[sheet].cells.get(&k).unwrap().style;
             if cur != 0 {
                 let n = map(wb, cur);
                 wb.sheets[sheet].cells.get_mut(&k).unwrap().style = n;
@@ -488,7 +488,7 @@ fn put_shifted(wb: &mut Workbook, sheet: usize, src: &Option<Cell>, r: u32, c: u
             let mut n = s.clone();
             if let Some(f) = &s.formula {
                 let nf = refs::shift_formula(f, dr, dc);
-                n.ast = crate::formula::parse(&nf).ok().map(Rc::new);
+                n.ast = crate::formula::parse(&nf).ok().map(Arc::new);
                 n.formula = Some(nf);
             }
             sh.cells.insert((r, c), n);
@@ -569,7 +569,7 @@ pub fn sort_range(wb: &mut Workbook, sheet: usize, range: Range, keys: &[SortKey
             let mut cell = cell;
             if let Some(f) = &cell.formula {
                 let nf = refs::shift_formula(f, dest as i64 - src as i64, 0);
-                cell.ast = crate::formula::parse(&nf).ok().map(Rc::new);
+                cell.ast = crate::formula::parse(&nf).ok().map(Arc::new);
                 cell.formula = Some(nf);
             }
             sh.cells.insert((dest, c), cell);
@@ -765,7 +765,7 @@ pub fn remove_duplicates(wb: &mut Workbook, sheet: usize, range: Range, cols: &[
         for (c, mut cell) in row {
             if let Some(f) = &cell.formula {
                 let nf = refs::shift_formula(f, dest as i64 - src as i64, 0);
-                cell.ast = crate::formula::parse(&nf).ok().map(Rc::new);
+                cell.ast = crate::formula::parse(&nf).ok().map(Arc::new);
                 cell.formula = Some(nf);
             }
             sh.cells.insert((dest, c), cell);
@@ -1086,11 +1086,11 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
         let own = wb.sheets[si].name.clone();
         let keys: Vec<(u32, u32)> = wb.sheets[si].cells.iter().filter(|(_, c)| c.formula.is_some()).map(|(k, _)| *k).collect();
         for k in keys {
-            let f = wb.sheets[si].cells[&k].formula.clone().unwrap();
+            let f = wb.sheets[si].cells.get(&k).unwrap().formula.clone().unwrap();
             let nf = refs::adjust_insert_delete(&f, &own, &target, axis, at, count);
             if nf != f {
                 let cell = wb.sheets[si].cells.get_mut(&k).unwrap();
-                cell.ast = crate::formula::parse(&nf).ok().map(Rc::new);
+                cell.ast = crate::formula::parse(&nf).ok().map(Arc::new);
                 cell.formula = Some(nf);
             }
         }
@@ -1101,7 +1101,49 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
             }
         }
     }
+    // chart series and PivotTable sources that point at the changed sheet
+    wb.for_each_ref_mut(|r| {
+        if !r.sheet.eq_ignore_ascii_case(&target) {
+            return true;
+        }
+        match shift_range(r.range, axis, at, count) {
+            Some(n) => {
+                r.range = n;
+                true
+            }
+            None => false,
+        }
+    });
     let sh = &mut wb.sheets[sheet];
+    // notes move with their cells; notes in deleted rows/columns go with them
+    let old_notes = std::mem::take(&mut sh.comments);
+    for ((r, c), cm) in old_notes {
+        let k = if axis == Axis::Rows { r } else { c };
+        let nk = if k < at {
+            Some(k)
+        } else if count < 0 && (k as i64) < at as i64 - count {
+            None
+        } else {
+            Some((k as i64 + count) as u32)
+        };
+        if let Some(nk) = nk {
+            sh.comments.insert(if axis == Axis::Rows { (nk, c) } else { (r, nk) }, cm);
+        }
+    }
+    // charts and PivotTables placed on this sheet move with their anchor cells
+    for ch in sh.charts.iter_mut() {
+        let k = if axis == Axis::Rows { &mut ch.row } else { &mut ch.col };
+        if *k >= at {
+            *k = (*k as i64 + count).max(at as i64) as u32;
+        }
+    }
+    for p in sh.pivots.iter_mut() {
+        let k = if axis == Axis::Rows { &mut p.anchor.0 } else { &mut p.anchor.1 };
+        if *k >= at {
+            *k = (*k as i64 + count).max(at as i64) as u32;
+        }
+        p.out = p.out.and_then(|o| shift_range(o, axis, at, count));
+    }
     let old = std::mem::take(&mut sh.cells);
     for ((r, c), cell) in old {
         let (k, kmax) = if axis == Axis::Rows { (r, MAX_ROWS) } else { (c, MAX_COLS) };
@@ -1119,6 +1161,12 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
             }
         }
     }
+    sh.cells.mark_all_changed();
+    // data validation areas move with their cells
+    for v in sh.validations.iter_mut() {
+        v.ranges = v.ranges.iter().filter_map(|g| shift_range(*g, axis, at, count)).collect();
+    }
+    sh.validations.retain(|v| !v.ranges.is_empty());
     if axis == Axis::Rows {
         sh.row_heights = shift_map(&sh.row_heights, at, count);
         sh.row_styles = shift_map(&sh.row_styles, at, count);

@@ -4,6 +4,8 @@ pub mod csv_io;
 pub mod ods;
 pub mod xls;
 pub mod xlsx;
+pub mod xlsx_charts;
+pub mod xlsx_extra;
 
 use crate::workbook::Workbook;
 use std::path::Path;
@@ -26,8 +28,61 @@ pub fn open(path: &Path) -> Result<Workbook, String> {
     wb.path = Some(path.to_path_buf());
     wb.active = 0;
     wb.dirty = false;
-    wb.recalc();
+    wb.recalc_loaded(false);
     Ok(wb)
+}
+
+pub const PIVOT_PROP: &str = "TabulaPivots";
+pub const FILTER_PROP: &str = "TabulaChartFilters";
+
+/// Chart Filters as text: "sheet,chart,s=1.3,c=0.2;..." (hidden series and category positions).
+pub fn chart_filters_meta(wb: &Workbook) -> String {
+    let mut out = vec![];
+    for (si, sh) in wb.sheets.iter().enumerate() {
+        for (ci, ch) in sh.charts.iter().enumerate() {
+            let hs: Vec<String> = ch.series.iter().enumerate().filter(|(_, s)| s.fmt.hidden).map(|(i, _)| i.to_string()).collect();
+            if hs.is_empty() && ch.hidden_cats.is_empty() {
+                continue;
+            }
+            let hc: Vec<String> = ch.hidden_cats.iter().map(|i| i.to_string()).collect();
+            out.push(format!("{},{},s={},c={}", si, ci, hs.join("."), hc.join(".")));
+        }
+    }
+    out.join(";")
+}
+
+pub fn apply_chart_filters_meta(wb: &mut Workbook, meta: &str) {
+    for item in meta.split(';') {
+        let parts: Vec<&str> = item.split(',').collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let (Ok(si), Ok(ci)) = (parts[0].parse::<usize>(), parts[1].parse::<usize>()) else { continue };
+        let nums = |p: &str, pre: &str| -> Vec<usize> { p.strip_prefix(pre).unwrap_or("").split('.').filter_map(|x| x.parse().ok()).collect() };
+        let Some(ch) = wb.sheets.get_mut(si).and_then(|s| s.charts.get_mut(ci)) else { continue };
+        for i in nums(parts[2], "s=") {
+            if let Some(s) = ch.series.get_mut(i) {
+                s.fmt.hidden = true;
+            }
+        }
+        ch.hidden_cats = nums(parts[3], "c=");
+    }
+}
+
+/// PivotTable definitions, one per line, for storing in a file's custom properties.
+pub fn pivots_meta(wb: &Workbook) -> String {
+    wb.sheets.iter().flat_map(|sh| sh.pivots.iter().map(move |p| crate::pivot::to_string(&sh.name, p))).collect::<Vec<_>>().join("\n")
+}
+
+/// Restore PivotTable definitions saved by `pivots_meta`.
+pub fn apply_pivots_meta(wb: &mut Workbook, s: &str) {
+    for line in s.lines() {
+        if let Some((sheet, p)) = crate::pivot::from_string(line.trim()) {
+            if let Some(si) = wb.sheet_index(&sheet) {
+                wb.sheets[si].pivots.push(p);
+            }
+        }
+    }
 }
 
 /// Save; returns warnings (e.g. features not representable in the target format).
