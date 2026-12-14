@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Tabula installer: installs build/runtime dependencies, builds a release binary,
-# and installs it with a desktop entry, icons and file associations.
+# Tabula installer: installs build dependencies, builds a self-contained release
+# binary (fonts and file dialog are built in), and installs it with a desktop
+# entry, icons and file associations.
 #
 # Usage:
 #   ./install.sh              # install for the current user (~/.local)
 #   ./install.sh --system     # install system-wide (/usr/local, needs sudo)
 #   ./install.sh --no-deps    # skip installing system packages
+#   ./install.sh --minimal    # build deps only; skip optional native-dialog packages
 #   ./install.sh --uninstall  # remove Tabula (add --system for a system install)
 
 set -euo pipefail
@@ -15,15 +17,17 @@ NAME="Tabula"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SYSTEM=0
 DEPS=1
+OPTIONAL=1
 UNINSTALL=0
 
 for arg in "$@"; do
     case "$arg" in
         --system) SYSTEM=1 ;;
         --no-deps) DEPS=0 ;;
+        --minimal) OPTIONAL=0 ;;
         --uninstall) UNINSTALL=1 ;;
         -h|--help)
-            sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *) echo "Unknown option: $arg" >&2; exit 1 ;;
     esac
@@ -70,6 +74,15 @@ fi
 # ---------------------------------------------------------------------------
 # System dependencies
 # ---------------------------------------------------------------------------
+# Optional extras: a desktop portal or zenity lets Tabula use your desktop's own
+# file dialogs. Tabula has a built-in dialog, so failure here is harmless.
+optional_pkgs() {
+    if [ "$OPTIONAL" -eq 1 ]; then
+        info "Installing optional extras: native file dialogs (portal/zenity) and printing (CUPS client)"
+        $SUDO "$@" >/dev/null 2>&1 || warn "Optional packages not installed; Tabula will use its built-in file dialog and can still save printouts as PDF."
+    fi
+}
+
 install_deps() {
     if command -v apt-get >/dev/null 2>&1; then
         info "Installing dependencies with apt"
@@ -80,11 +93,9 @@ install_deps() {
             libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev libx11-xcb-dev \
             libgl1-mesa-dev libegl1-mesa-dev \
-            xdg-desktop-portal zenity desktop-file-utils imagemagick \
-            fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation2 fonts-dejavu-core \
+            desktop-file-utils \
             || warn "Some packages could not be installed; continuing."
-        # Prefer a GTK portal backend for native file dialogs where available
-        $SUDO apt-get install -y xdg-desktop-portal-gtk >/dev/null 2>&1 || true
+        optional_pkgs apt-get install -y xdg-desktop-portal xdg-desktop-portal-gtk zenity cups-client
     elif command -v dnf >/dev/null 2>&1; then
         info "Installing dependencies with dnf"
         $SUDO dnf install -y \
@@ -93,18 +104,18 @@ install_deps() {
             libxkbcommon-devel libxkbcommon-x11 wayland-devel \
             libX11-devel libXcursor-devel libXrandr-devel libXi-devel \
             mesa-libGL-devel mesa-libEGL-devel \
-            xdg-desktop-portal xdg-desktop-portal-gtk zenity desktop-file-utils ImageMagick \
-            google-carlito-fonts google-crosextra-caladea-fonts liberation-fonts dejavu-sans-fonts \
+            desktop-file-utils \
             || warn "Some packages could not be installed; continuing."
+        optional_pkgs dnf install -y xdg-desktop-portal xdg-desktop-portal-gtk zenity cups-client
     elif command -v pacman >/dev/null 2>&1; then
         info "Installing dependencies with pacman"
         $SUDO pacman -Sy --needed --noconfirm \
             base-devel pkgconf curl \
             fontconfig freetype2 libxkbcommon libxkbcommon-x11 wayland \
             libx11 libxcursor libxrandr libxi mesa \
-            xdg-desktop-portal xdg-desktop-portal-gtk zenity desktop-file-utils imagemagick \
-            ttf-carlito ttf-caladea ttf-liberation ttf-dejavu \
+            desktop-file-utils \
             || warn "Some packages could not be installed; continuing."
+        optional_pkgs pacman -S --needed --noconfirm xdg-desktop-portal xdg-desktop-portal-gtk zenity libcups
     elif command -v zypper >/dev/null 2>&1; then
         info "Installing dependencies with zypper"
         $SUDO zypper --non-interactive install \
@@ -113,11 +124,11 @@ install_deps() {
             libxkbcommon-devel libxkbcommon-x11-0 wayland-devel \
             libX11-devel libXcursor-devel libXrandr-devel libXi-devel \
             Mesa-libGL-devel Mesa-libEGL-devel \
-            xdg-desktop-portal xdg-desktop-portal-gtk zenity desktop-file-utils ImageMagick \
-            google-carlito-fonts liberation-fonts dejavu-fonts \
+            desktop-file-utils \
             || warn "Some packages could not be installed; continuing."
+        optional_pkgs zypper --non-interactive install xdg-desktop-portal xdg-desktop-portal-gtk zenity cups-client
     else
-        warn "Unknown package manager. Please install a C toolchain, pkg-config, fontconfig/freetype dev files, libxkbcommon, Wayland/X11 dev files, Mesa GL/EGL, xdg-desktop-portal (or zenity) and the Carlito/Liberation fonts manually."
+        warn "Unknown package manager. Please install a C toolchain, pkg-config, fontconfig/freetype dev files, libxkbcommon, Wayland/X11 dev files, Mesa GL/EGL manually. Tabula embeds its own fonts and file dialog, so nothing else is required."
     fi
 }
 
@@ -202,6 +213,10 @@ rm -f "$DESKTOP_TMP"
 
 command -v update-desktop-database >/dev/null 2>&1 && $INSTALL_SUDO update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && $INSTALL_SUDO gtk-update-icon-cache -q -t "$ICON_ROOT" >/dev/null 2>&1 || true
+# KDE Plasma reads icons and desktop files through its own cache
+for k in kbuildsycoca6 kbuildsycoca5; do
+    if command -v "$k" >/dev/null 2>&1; then "$k" --noincremental >/dev/null 2>&1 || true; break; fi
+done
 
 if [ "$SYSTEM" -eq 0 ] && ! echo ":$PATH:" | grep -q ":$BIN_DIR:"; then
     warn "$BIN_DIR is not on your PATH. Add this to your shell profile:  export PATH=\"$BIN_DIR:\$PATH\""
