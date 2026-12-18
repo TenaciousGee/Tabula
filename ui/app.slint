@@ -84,10 +84,20 @@ component FormulaBar inherits Rectangle {
     property <int> cur: bar.cursor-position-byte-offset;
     changed cur => { if State.edit-in-bar { State.edit-cursor = cur; } }
     changed caret => { if State.edit-caret >= 0 && State.edit-in-bar { bar.set-selection-offsets(State.edit-caret, State.edit-caret); } }
-    height: State.fbar-h;
+    // one row of formula text, and the bar's height for a number of rows
+    property <length> line-h: max(15px, probe.preferred-height);
+    height: 30px + (State.fbar-rows - 1) * root.line-h;
     background: Theme.panel;
-    property <length> drag-h;
+    property <int> drag-rows;
     property <length> drag-y;
+    // rows the current contents need at the editor's width (for a double-click on the handle)
+    property <int> rows-needed: max(1, min(10, Math.ceil(fit.preferred-height / root.line-h - 0.05)));
+    probe := Text { visible: false; text: "Ag"; font-size: 13px; }
+    fit := Text { visible: false; width: bar.width; text: State.edit-text; font-size: 13px; wrap: word-wrap; }
+    function set-rows(n: int) {
+        State.fbar-rows = max(1, min(10, n));
+        Api.command("fbar-rows:" + State.fbar-rows);
+    }
     HorizontalLayout {
         padding-left: 6px; padding-right: 28px; padding-top: 3px; padding-bottom: 6px; spacing: 6px;
         VerticalLayout {
@@ -139,7 +149,7 @@ component FormulaBar inherits Rectangle {
                     single-line: false;
                     wrap: word-wrap;
                     font-size: 13px;
-                    vertical-alignment: State.fbar-h > 40px ? top : center;
+                    vertical-alignment: State.fbar-rows > 1 ? top : center;
                     edited => { Api.edit-changed(self.text); }
                 }
                 // coloured references, while the whole formula fits (the editor isn't scrolled)
@@ -148,7 +158,7 @@ component FormulaBar inherits Rectangle {
                     text: State.edit-styled;
                     default-font-size: 13px;
                     default-color: Theme.text;
-                    vertical-alignment: State.fbar-h > 40px ? top : center;
+                    vertical-alignment: State.fbar-rows > 1 ? top : center;
                 }
             }
             if !State.editing: TouchArea { clicked => { Api.start-bar-edit(); } }
@@ -159,8 +169,8 @@ component FormulaBar inherits Rectangle {
     Rectangle {
         x: parent.width - 22px; y: 4px; width: 16px; height: 16px; border-radius: 3px;
         background: xta.has-hover ? Theme.hover : transparent;
-        Text { text: State.fbar-h > 40px ? "˄" : "˅"; font-size: 12px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
-        xta := TouchArea { clicked => { State.fbar-h = State.fbar-h > 40px ? 30px : 90px; } }
+        Text { text: State.fbar-rows > 1 ? "˄" : "˅"; font-size: 12px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+        xta := TouchArea { clicked => { root.set-rows(State.fbar-rows > 1 ? 1 : max(3, root.rows-needed)); } }
     }
     Rectangle {
         y: parent.height - 5px; height: 6px;
@@ -169,13 +179,20 @@ component FormulaBar inherits Rectangle {
             mouse-cursor: MouseCursor.row-resize;
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down {
-                    root.drag-h = State.fbar-h;
+                    root.drag-rows = State.fbar-rows;
                     root.drag-y = self.absolute-position.y + self.mouse-y;
                 }
+                // the height is kept (also for next time) once the drag ends
+                if e.kind == PointerEventKind.up { root.set-rows(State.fbar-rows); }
             }
+            // snaps to whole rows of text, from 1 to 10
             moved => {
-                if self.pressed { State.fbar-h = max(30px, min(400px, root.drag-h + (self.absolute-position.y + self.mouse-y - root.drag-y))); }
+                if self.pressed {
+                    State.fbar-rows = max(1, min(10, root.drag-rows + Math.round((self.absolute-position.y + self.mouse-y - root.drag-y) / root.line-h)));
+                }
             }
+            // back to one row when empty, or just tall enough for what's in the bar
+            double-clicked => { root.set-rows(State.edit-text == "" ? 1 : root.rows-needed); }
         }
     }
 }
@@ -242,17 +259,26 @@ component SheetTabs inherits Rectangle {
                         }
                     }
                     clicked => { Api.tab-click(t.index, false, false); }
-                    double-clicked => { State.renaming-tab = t.index; ren.text = t.name; ren.focus(); ren.select-all(); }
+                    double-clicked => { State.renaming-tab = t.index; }
                 }
-                ren := TextInput {
-                    x: 6px; width: parent.width - 12px;
-                    color: t.has-color ? t.text-color : Theme.text;
-                    visible: State.renaming-tab == t.index;
-                    font-size: 12px; vertical-alignment: center; horizontal-alignment: center;
-                    accepted => { Api.tab-rename(t.index, self.text); State.renaming-tab = -1; }
-                    key-pressed(e) => {
-                        if e.text == Key.Escape { State.renaming-tab = -1; return accept; }
-                        return reject;
+                // renaming in place (double-click, or right-click > Rename)
+                if State.renaming-tab == t.index: Rectangle {
+                    x: 4px; width: parent.width - 8px; y: 4px; height: parent.height - 8px;
+                    background: Theme.panel; border-width: 1px; border-color: Theme.brand; border-radius: 2px;
+                    ren := TextInput {
+                        x: 4px; width: parent.width - 8px;
+                        color: Theme.text;
+                        font-size: 12px; vertical-alignment: center; horizontal-alignment: center;
+                        single-line: true;
+                        property <bool> done;
+                        init => { self.text = t.name; self.focus(); self.select-all(); }
+                        accepted => { if !self.done { self.done = true; Api.tab-rename(t.index, self.text); State.renaming-tab = -1; } }
+                        // clicking elsewhere keeps the new name, as in Excel
+                        changed has-focus => { if !self.has-focus && !self.done { self.done = true; Api.tab-rename(t.index, self.text); State.renaming-tab = -1; } }
+                        key-pressed(e) => {
+                            if e.text == Key.Escape { self.done = true; State.renaming-tab = -1; Api.command("focus-grid"); return accept; }
+                            return reject;
+                        }
                     }
                 }
             }
@@ -443,7 +469,7 @@ component PopupMenu inherits Rectangle {
             padding: 4px; spacing: 0;
             for m in State.menu-items: Rectangle {
                 height: m.separator ? 7px : m.cmd == "@paste-row" ? 58px : 26px;
-                background: !m.separator && m.cmd != "@paste-row" && m.cmd != "@heading" && mta.has-hover ? Theme.hover : transparent;
+                background: !m.separator && !m.disabled && m.cmd != "@paste-row" && m.cmd != "@heading" && mta.has-hover ? Theme.hover : transparent;
                 if m.cmd == "@heading": Text { x: 8px; text: m.label; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                 if m.cmd == "@paste-row": VerticalLayout {
                     padding-left: 8px; padding-right: 8px; padding-top: 3px; spacing: 3px;
@@ -463,6 +489,8 @@ component PopupMenu inherits Rectangle {
                 if m.separator: Rectangle { y: 3px; height: 1px; background: Theme.border; }
                 HorizontalLayout {
                     visible: !m.separator && m.cmd != "@paste-row" && m.cmd != "@heading";
+                    // greyed out when it can't be used now
+                    opacity: m.disabled ? 0.4 : 1;
                     padding-left: 8px; padding-right: 14px; spacing: 10px;
                     Rectangle {
                         width: 18px;
@@ -475,7 +503,7 @@ component PopupMenu inherits Rectangle {
                     Text { text: m.separator ? "" : m.label; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: self.preferred-width; }
                     Text { text: m.shortcut; font-size: 11px; color: Theme.muted; vertical-alignment: center; min-width: self.preferred-width; }
                 }
-                mta := TouchArea { enabled: !m.separator && m.cmd != "@paste-row" && m.cmd != "@heading"; clicked => { State.menu-open = false; Api.menu-cmd(m.cmd); } }
+                mta := TouchArea { enabled: !m.separator && !m.disabled && m.cmd != "@paste-row" && m.cmd != "@heading"; clicked => { State.menu-open = false; Api.menu-cmd(m.cmd); } }
             }
         }
     }

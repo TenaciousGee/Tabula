@@ -2,6 +2,8 @@ import { Button, CheckBox, LineEdit, SpinBox, ComboBox, ListView, TabWidget, Sta
 import { Theme, State, Api, DialogFrame, TipArea, PagePrimVM, LinkRowVM, CheckItemVM, SortLevelVM, RuleVM, TcColVM, FileItemVM, Icon, MenuEntryVM } from "common.slint";
 
 export global Dlg {
+    in-out property <bool> set-fmt-above;
+    in-out property <int> set-fmt-above-kind;
     in-out property <bool> set-start-max;
     // Select Data Source
     in-out property <string> sd-range;
@@ -1532,7 +1534,7 @@ component ThemeCard inherits Rectangle {
 
 export component SettingsDialog inherits DialogFrame {
     title: "Tabula Options";
-    panel-width: 560px; panel-height: 650px;
+    panel-width: 600px; panel-height: 740px;
     close => { Api.command("set-cancel"); }
     VerticalLayout {
         padding-left: 18px; padding-right: 18px; padding-bottom: 14px; spacing: 10px;
@@ -1578,6 +1580,19 @@ export component SettingsDialog inherits DialogFrame {
         }
         CheckBox { text: "Keep the sheet white in the dark theme (as Excel does)"; checked <=> Dlg.set-light-sheet; toggled => { Api.command("set-changed"); } }
         Text { text: "With a dark sheet, text and borders with no colour of their own, or set to black, are shown light; cells you've filled keep their colours."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        Text { text: "Editing"; font-size: 14px; font-weight: 600; color: Theme.text; }
+        HorizontalLayout {
+            spacing: 8px;
+            CheckBox { text: "Copy formatting from the row above when typing:"; checked <=> Dlg.set-fmt-above; toggled => { Api.command("set-changed"); } }
+            ComboBox {
+                width: 200px; enabled: Dlg.set-fmt-above;
+                model: ["All formats", "Font formatting", "Cell borders and shading", "Font, borders and shading", "Number format"];
+                current-index <=> Dlg.set-fmt-above-kind;
+                selected => { Api.command("set-changed"); }
+            }
+            Rectangle { }
+        }
+        Text { text: "A cell you type into that has no formatting of its own takes the chosen formatting from the cell above it, so a table's rows carry on looking the same."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
         Text { text: "Start-up"; font-size: 14px; font-weight: 600; color: Theme.text; }
         Radio { text: "Open at the size and position Tabula had when it was last closed"; checked: !Dlg.set-start-max; clicked => { Dlg.set-start-max = false; Api.command("set-changed"); } }
         Radio { text: "Open maximised"; checked: Dlg.set-start-max; clicked => { Dlg.set-start-max = true; Api.command("set-changed"); } }

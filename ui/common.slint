@@ -21,7 +21,7 @@ export struct LineVM { pos: length, len: length, thick: bool }
 export struct TabVM { name: string, active: bool, color: color, has-color: bool, index: int, text-color: color }
 export struct OutlineVM { x: length, y: length, w: length, h: length, kind: int, plus: bool, level: int, start: int, end: int }
 export struct PbpVM { kind: int, x: length, y: length, w: length, h: length, text: string, size: length }
-export struct MenuEntryVM { label: string, cmd: string, separator: bool, checked: bool, shortcut: string, icon: string }
+export struct MenuEntryVM { label: string, cmd: string, separator: bool, checked: bool, shortcut: string, icon: string, disabled: bool }
 export struct CheckItemVM { label: string, key: string, checked: bool }
 export struct SortLevelVM { col: int, ascending: bool }
 export struct RuleVM { text: string, range: string }
@@ -88,6 +88,8 @@ export global State {
     in property <int> drag-kind;
     in-out property <length> tabs-w: -1px;
     in-out property <length> fbar-h: 30px;
+    // the formula bar's height in rows of text (1 to 10)
+    in-out property <int> fbar-rows: 1;
     in property <[OutlineVM]> row-outline;
     in property <[OutlineVM]> col-outline;
     in property <length> row-outline-w;
