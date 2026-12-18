@@ -141,7 +141,16 @@ pub fn wrap_lines(text: &str, font: &fonts::Font, size: f32, w: f32) -> Vec<Stri
     out
 }
 
-fn layout_area(wb: &Workbook, si: usize, area: Range, pages: &mut Vec<Page>) {
+/// How a sheet's print area divides into pages: the scale, and the columns and rows on each
+/// page (down, then over). Manual page breaks start a new page unless the sheet is fitted to
+/// a number of pages, where Excel ignores them too.
+pub struct Pagination {
+    pub scale: f32,
+    pub col_blocks: Vec<Vec<u32>>,
+    pub row_blocks: Vec<Vec<u32>>,
+}
+
+pub fn paginate(wb: &Workbook, si: usize, area: Range) -> Option<Pagination> {
     let sh = &wb.sheets[si];
     let ps = &sh.page;
     let (mut pw, mut ph) = ps.paper.size_pt();
@@ -154,7 +163,7 @@ fn layout_area(wb: &Workbook, si: usize, area: Range, pages: &mut Vec<Page>) {
     let cols: Vec<u32> = (area.c1..=area.c2).filter(|c| !sh.col_hidden(*c)).collect();
     let rows: Vec<u32> = (area.r1..=area.r2).filter(|r| !sh.row_hidden(*r)).collect();
     if cols.is_empty() || rows.is_empty() {
-        return;
+        return None;
     }
     let cw = |c: u32| sh.col_width(c) * PX;
     let rh = |r: u32| sh.row_height(r) * PX;
@@ -168,23 +177,41 @@ fn layout_area(wb: &Workbook, si: usize, area: Range, pages: &mut Vec<Page>) {
         FitMode::AllRows => (avail_h / total_h).min(1.0),
     }
     .max(0.1);
-    // page breaks
-    let blocks = |items: &[u32], size: &dyn Fn(u32) -> f32, avail: f32, head: f32| -> Vec<Vec<u32>> {
+    let manual = ps.fit == FitMode::None;
+    let blocks = |items: &[u32], size: &dyn Fn(u32) -> f32, avail: f32, head: f32, brk: &[u32]| -> Vec<Vec<u32>> {
         let mut out: Vec<Vec<u32>> = vec![vec![]];
         let mut acc = head * s;
+        let mut prev: Option<u32> = None;
         for i in items {
             let w = size(*i) * s;
-            if acc + w > avail + 0.01 && !out.last().unwrap().is_empty() {
+            // a manual break at this row, or at a hidden row just before it
+            let forced = manual && prev.is_some_and(|p| brk.iter().any(|b| *b > p && *b <= *i));
+            if (forced || acc + w > avail + 0.01) && !out.last().unwrap().is_empty() {
                 out.push(vec![]);
                 acc = head * s;
             }
             out.last_mut().unwrap().push(*i);
             acc += w;
+            prev = Some(*i);
         }
         out
     };
-    let col_blocks = blocks(&cols, &cw, avail_w, hw);
-    let row_blocks = blocks(&rows, &rh, avail_h, hh);
+    Some(Pagination { scale: s, col_blocks: blocks(&cols, &cw, avail_w, hw, &ps.col_breaks), row_blocks: blocks(&rows, &rh, avail_h, hh, &ps.row_breaks) })
+}
+
+fn layout_area(wb: &Workbook, si: usize, area: Range, pages: &mut Vec<Page>) {
+    let sh = &wb.sheets[si];
+    let ps = &sh.page;
+    let (mut pw, mut ph) = ps.paper.size_pt();
+    if ps.landscape {
+        std::mem::swap(&mut pw, &mut ph);
+    }
+    let [mt, mb, ml, mr] = ps.margins.map(|m| m * 72.0);
+    let avail_w = (pw - ml - mr).max(72.0);
+    let cw = |c: u32| sh.col_width(c) * PX;
+    let rh = |r: u32| sh.row_height(r) * PX;
+    let (hw, hh) = if ps.headings { (HEAD_W * PX, HEAD_H * PX) } else { (0.0, 0.0) };
+    let Some(Pagination { scale: s, col_blocks, row_blocks }) = paginate(wb, si, area) else { return };
     for cb in &col_blocks {
         for rb in &row_blocks {
             let mut p = Page { w: pw, h: ph, sheet: sh.name.clone(), prims: vec![] };

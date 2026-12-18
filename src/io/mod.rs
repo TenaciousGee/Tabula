@@ -15,13 +15,20 @@ pub fn ext(path: &Path) -> String {
 }
 
 pub fn open(path: &Path) -> Result<Workbook, String> {
-    let mut wb = match ext(path).as_str() {
+    let e = ext(path);
+    if !matches!(e.as_str(), "xlsx" | "xlsm") {
+        // calamine reads these in one go
+        crate::progress::phase(0.0, 0.9, crate::progress::estimate_secs(path, 0.6));
+    }
+    let mut wb = match e.as_str() {
         "xlsx" | "xlsm" => xlsx::read(path)?,
         "xls" => xls::read(path)?,
         "ods" => ods::read(path)?,
         "csv" | "txt" | "tsv" => csv_io::read(path)?,
         e => return Err(format!("Unsupported file type: .{}", e)),
     };
+    let formulas: usize = wb.sheets.iter().map(|s| s.cells.len()).sum();
+    crate::progress::phase(0.9, 1.0, 0.1 + formulas as f32 / 1_000_000.0);
     if wb.sheets.is_empty() {
         wb.sheets.push(crate::workbook::Sheet::new("Sheet1"));
     }
@@ -87,6 +94,8 @@ pub fn apply_pivots_meta(wb: &mut Workbook, s: &str) {
 
 /// Save; returns warnings (e.g. features not representable in the target format).
 pub fn save(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
+    let cells: usize = wb.sheets.iter().map(|s| s.cells.len()).sum();
+    crate::progress::phase(0.0, 1.0, 0.2 + cells as f32 / 400_000.0);
     match ext(path).as_str() {
         "xlsx" | "xlsm" => xlsx::write(wb, path),
         "xls" => xls::write(wb, path),

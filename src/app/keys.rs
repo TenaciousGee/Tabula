@@ -44,6 +44,11 @@ impl App {
             return self.dialog_key(&dialog, t, m);
         }
         if self.ref_pick.is_some() && key_is(t, Key::Escape) {
+            // picking for Select Data Source: back to the dialog
+            if let Some(field) = self.ref_pick.take().and_then(|k| k.strip_prefix("sd-").map(|f| f.to_string())) {
+                self.sd_pick_done(&field, true);
+                return true;
+            }
             self.ref_pick = None;
             self.status.clear();
             self.refresh();
@@ -517,6 +522,17 @@ impl App {
     }
 
     fn dialog_key(&mut self, dialog: &str, t: &str, m: Mods) -> bool {
+        if dialog == "select-data" && (key_is(t, Key::Escape) || key_is(t, Key::Return)) {
+            let sub = self.ui().global::<Dlg>().get_sd_sub().to_string();
+            let cmd = match (sub.is_empty(), key_is(t, Key::Escape)) {
+                (true, true) => "sd-cancel",
+                (true, false) => "sd-ok",
+                (false, true) => "sd-sub-cancel",
+                (false, false) => "sd-sub-ok",
+            };
+            self.command(cmd);
+            return true;
+        }
         if key_is(t, Key::Escape) {
             self.command("dialog-cancel");
             return true;
@@ -972,6 +988,12 @@ impl App {
         if kind == "up" {
             self.adding_area = false;
         }
+        if kind == "down" {
+            self.quick_fmt = false;
+        }
+        if self.pbp_pointer(kind, x, y) {
+            return;
+        }
         if matches!(kind, "down" | "right") && self.note_edit.is_some() {
             self.note_commit();
         }
@@ -1184,8 +1206,13 @@ impl App {
             "right" => {
                 if !self.sel_areas().iter().any(|a| a.contains(r, c)) {
                     self.select_cell(r, c);
-                    self.refresh();
+                } else {
+                    // keep the selection (as Excel does) but make the clicked cell the active one,
+                    // so it's clear which cell the menu's commands start from
+                    let (r, c) = self.wb.sheet().merge_at(r, c).map(|m| (m.r1, m.c1)).unwrap_or((r, c));
+                    self.wb.sheet_mut().cursor = (r, c);
                 }
+                self.refresh();
             }
             _ => {}
         }
@@ -1301,6 +1328,9 @@ impl App {
         if self.edit.is_some() {
             return 0;
         }
+        if let Some(h) = self.pbp_hit(x, y) {
+            return if h.vertical { 4 } else { 5 };
+        }
         if let Some((hx, hy)) = self.handle_at {
             if (x - hx).abs() <= 5.0 && (y - hy).abs() <= 5.0 {
                 return 3;
@@ -1350,6 +1380,29 @@ impl App {
         }
     }
 
+    /// A right-click while a menu is open: close it and open the right menu where the pointer is,
+    /// as if the menu hadn't been there. Positions are window coordinates.
+    pub fn menu_right_click(&mut self, ax: f32, ay: f32) {
+        let (gx, gy, chh, rhw, heads) = {
+            let ui = self.ui();
+            let st = ui.global::<crate::State>();
+            (st.get_grid_abs_x(), st.get_grid_abs_y(), st.get_col_header_h(), st.get_row_header_w(), st.get_show_headings())
+        };
+        let (x, y) = (ax - gx, ay - gy);
+        let inside_x = x >= 0.0 && x < self.view_w;
+        let inside_y = y >= 0.0 && y < self.view_h;
+        if inside_x && inside_y {
+            self.grid_pointer("right", x, y, false, false);
+            self.open_menu("context-cell", ax, ay);
+        } else if heads && inside_x && y < 0.0 && y >= -chh {
+            self.header_pointer("right", true, x, y, false, false);
+            self.open_menu("context-col", ax, ay);
+        } else if heads && inside_y && x < 0.0 && x >= -rhw {
+            self.header_pointer("right", false, x, y, false, false);
+            self.open_menu("context-row", ax, ay);
+        }
+    }
+
     pub fn header_pointer(&mut self, kind: &str, is_col: bool, x: f32, y: f32, shift: bool, ctrl: bool) {
         if kind == "up" {
             self.adding_area = false;
@@ -1371,6 +1424,7 @@ impl App {
                     st.set_resize_guide(true);
                     st.set_resize_vertical(is_col);
                     st.set_resize_pos(pos);
+                    st.set_resize_label(resize_label(is_col, size / zoom).into());
                     return;
                 }
                 if is_col {
@@ -1395,7 +1449,11 @@ impl App {
                     let _ = orig;
                     let __ui = self.ui();
                     let st = __ui.global::<State>();
-                    st.set_resize_pos(pos.max(start - orig * zoom + 2.0));
+                    let p = pos.max(start - orig * zoom);
+                    st.set_resize_pos(p.max(start - orig * zoom + 2.0));
+                    // the new size, as it will be set when the mouse is let go
+                    let px = ((orig * zoom + (p - start)) / zoom).max(0.0).round();
+                    st.set_resize_label(resize_label(matches!(self.drag, Drag::ColResize { .. }), px).into());
                 }
                 Drag::ColSel(a) => {
                     if let Some(c) = self.layout.col_at(x) {
@@ -1652,4 +1710,9 @@ pub fn fill_target(src: Range, r: u32, c: u32) -> Range {
     } else {
         Range::new(src.r1, c, src.r2, src.c2)
     }
+}
+
+/// "Width: 48.00 pt (64 px)" or "Height: 15.00 pt (20 px)" beside the pointer while resizing.
+pub fn resize_label(is_col: bool, px: f32) -> String {
+    format!("{}: {:.2} pt ({} px)", if is_col { "Width" } else { "Height" }, px * 0.75, px.round() as i64)
 }

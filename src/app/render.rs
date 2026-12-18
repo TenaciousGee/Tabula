@@ -549,7 +549,7 @@ impl App {
                     .iter()
                     .filter_map(|b| {
                         let rr = self.pane_rect(g, b.range);
-                        rr.show.then(|| RefBoxVM { x: rr.x, y: rr.y, w: rr.w, h: rr.h, color: super::rgb(b.colour.unwrap_or(match b.which { 0 => 0x16A34A, 1 => 0x7030A0, _ => 0x2F64D8 })), handle: b.colour.is_none(), tint: b.colour.is_some() })
+                        rr.show.then(|| RefBoxVM { x: rr.x, y: rr.y, w: rr.w, h: rr.h, color: super::rgb(b.colour.unwrap_or(match b.which { 0 => 0x16A34A, 1 => 0x7030A0, _ => 0x2F64D8 })), handle: b.colour.is_none(), tint: b.tint })
                     })
                     .collect()
             } else {
@@ -639,6 +639,7 @@ impl App {
         self.update_scrollbars(&ca, &ra);
         self.render_outline(&l, &st);
         self.layout = l;
+        self.render_page_breaks();
         self.render_charts();
         self.render_notes();
     }
@@ -697,6 +698,7 @@ impl App {
         self.layout = l;
         // selection box for hover tests moves with the content
         self.render_grid_boxes_only();
+        self.render_page_breaks();
         self.render_charts();
         self.render_notes();
     }

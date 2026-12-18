@@ -113,6 +113,18 @@ pub struct Series {
 }
 
 /// Formatting of one series (None = automatic).
+/// How empty cells show in a chart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Blanks {
+    /// a gap in the line (Excel's default)
+    #[default]
+    Gap,
+    /// as zero
+    Zero,
+    /// the line joins the points either side
+    Span,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SeriesFmt {
     /// Bar / slice / area fill, or marker fill for lines.
@@ -127,6 +139,8 @@ pub struct SeriesFmt {
     pub points: Vec<(usize, u32)>,
     /// Left out of the chart by Chart Filters (the data stays in the sheet).
     pub hidden: bool,
+    /// Smoothed line (lines and scatter). None: straight.
+    pub smooth: Option<bool>,
 }
 
 impl SeriesFmt {
@@ -209,6 +223,90 @@ pub struct Chart {
     pub auto_title: bool,
     /// Categories (by position) left out of the chart by Chart Filters.
     pub hidden_cats: Vec<usize>,
+    /// Plot data in hidden rows and columns too (Excel's "Show data in hidden rows and columns").
+    pub show_hidden: bool,
+    /// How empty cells are plotted (Excel's "Show empty cells as").
+    pub blanks: Blanks,
+    /// The chart exactly as it was in the .xlsx file it came from, kept so that a chart that
+    /// hasn't been changed in Tabula is saved back unaltered (only its data references and the
+    /// values cached with them are brought up to date).
+    pub origin: Origin,
+}
+
+/// Original chart XML and the parts it links to (styles, colours, shapes, images).
+pub struct ChartOrigin {
+    pub xml: String,
+    pub rels: Vec<OrigRel>,
+    pub parts: Vec<OrigPart>,
+    /// The chart as Tabula read it, without position or data references.
+    pub snapshot: Box<Chart>,
+}
+
+pub struct OrigPart {
+    pub name: String,
+    pub data: Vec<u8>,
+    pub content_type: String,
+    pub rels: Vec<OrigRel>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OrigRel {
+    pub id: String,
+    pub ty: String,
+    /// Full part name for internal targets, or the target as written for external ones.
+    pub target: String,
+    pub external: bool,
+}
+
+/// Compares equal always, so that it never affects whether two charts are the same.
+#[derive(Clone, Default)]
+pub struct Origin(pub Option<std::sync::Arc<ChartOrigin>>);
+
+impl PartialEq for Origin {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Origin({})", if self.0.is_some() { "xlsx" } else { "none" })
+    }
+}
+
+impl Chart {
+    /// The chart without what can change without the chart itself being edited: where it
+    /// sits, its data references (they move with inserted rows, renamed sheets…), cached
+    /// names, and Chart Filters (kept separately).
+    pub fn normalized(&self) -> Chart {
+        let mut c = self.clone();
+        c.origin = Origin(None);
+        (c.col, c.row, c.dx, c.dy, c.w, c.h) = (0, 0, 0.0, 0.0, 0.0, 0.0);
+        c.source = None;
+        c.hidden_cats.clear();
+        if c.auto_title {
+            c.title.clear();
+        }
+        for s in c.series.iter_mut() {
+            // a name read from a cell is just a copy of that cell
+            if s.name_ref.is_some() {
+                s.name_text.clear();
+            }
+            s.name_ref = None;
+            s.cats = None;
+            s.vals = None;
+            s.fmt.hidden = false;
+        }
+        c
+    }
+
+    /// Imported from .xlsx and not changed since (apart from position and data references).
+    pub fn unchanged_since_import(&self) -> bool {
+        match &self.origin.0 {
+            Some(o) => *o.snapshot == self.normalized(),
+            None => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -254,6 +352,9 @@ impl Default for Chart {
             plot_fill: None,
             auto_title: false,
             hidden_cats: vec![],
+            show_hidden: false,
+            blanks: Blanks::Gap,
+            origin: Origin(None),
         }
     }
 }
@@ -374,6 +475,13 @@ pub struct SeriesData {
 }
 
 pub fn ref_values(wb: &Workbook, r: &DataRef) -> Vec<(Value, String)> {
+    ref_values_ex(wb, r, false)
+}
+
+/// The values in a chart range. Cells in hidden rows and columns are left out, as Excel
+/// plots only visible cells, unless `include_hidden` is set: for a series name (which Excel
+/// always shows) or a chart set to show data in hidden rows and columns.
+pub fn ref_values_ex(wb: &Workbook, r: &DataRef, include_hidden: bool) -> Vec<(Value, String)> {
     let Some(si) = wb.sheet_index(&r.sheet) else { return vec![] };
     let sh = &wb.sheets[si];
     let mut out = vec![];
@@ -385,7 +493,7 @@ pub fn ref_values(wb: &Workbook, r: &DataRef) -> Vec<(Value, String)> {
         let mut first_v = Value::Empty;
         for b in inner.clone() {
             let (rr, cc) = if tall { (a, b) } else { (b, a) };
-            if sh.row_hidden(rr) || sh.col_hidden(cc) {
+            if !include_hidden && (sh.row_hidden(rr) || sh.col_hidden(cc)) {
                 continue;
             }
             let v = sh.value(rr, cc);
@@ -399,7 +507,7 @@ pub fn ref_values(wb: &Workbook, r: &DataRef) -> Vec<(Value, String)> {
         }
         // rows hidden by filters are skipped entirely (Excel's default "plot visible cells only")
         let hidden = if tall { sh.row_hidden(a) } else { sh.col_hidden(a) };
-        if hidden {
+        if hidden && !include_hidden {
             continue;
         }
         out.push((first_v, parts.join(" ")));
@@ -414,11 +522,11 @@ pub fn resolve(wb: &Workbook, ch: &Chart) -> Vec<SeriesData> {
     let mut out = vec![];
     for (i, s) in ch.series.iter().enumerate() {
         let name = match &s.name_ref {
-            Some(r) => ref_values(wb, r).into_iter().map(|(_, t)| t).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "),
+            Some(r) => ref_values_ex(wb, r, true).into_iter().map(|(_, t)| t).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "),
             None => String::new(),
         };
         let name = if name.is_empty() { if s.name_text.is_empty() { format!("Series{}", i + 1) } else { s.name_text.clone() } } else { name };
-        let vals_raw = s.vals.as_ref().map(|r| ref_values(wb, r)).unwrap_or_default();
+        let vals_raw = s.vals.as_ref().map(|r| ref_values_ex(wb, r, ch.show_hidden)).unwrap_or_default();
         let fmt = s
             .vals
             .as_ref()
@@ -428,8 +536,15 @@ pub fn resolve(wb: &Workbook, ch: &Chart) -> Vec<SeriesData> {
                 r.cells().into_iter().find(|(rr, cc)| matches!(sh.value_ref(*rr, *cc), Some(Value::Number(_)))).map(|(rr, cc)| wb.style(sh.style_id(rr, cc)).num_fmt.clone())
             })
             .unwrap_or_default();
-        let vals: Vec<Option<f64>> = vals_raw.iter().map(|(v, _)| if let Value::Number(n) = v { Some(*n) } else { None }).collect();
-        let cats_raw = s.cats.as_ref().map(|r| ref_values(wb, r)).unwrap_or_default();
+        let vals: Vec<Option<f64>> = vals_raw
+            .iter()
+            .map(|(v, _)| match v {
+                Value::Number(n) => Some(*n),
+                Value::Empty if ch.blanks == Blanks::Zero => Some(0.0),
+                _ => None,
+            })
+            .collect();
+        let cats_raw = s.cats.as_ref().map(|r| ref_values_ex(wb, r, ch.show_hidden)).unwrap_or_default();
         let mut cats: Vec<String> = cats_raw.iter().map(|(_, t)| t.clone()).collect();
         let xs: Vec<Option<f64>> = cats_raw.iter().map(|(v, _)| if let Value::Number(n) = v { Some(*n) } else { None }).collect();
         while cats.len() < vals.len() {
@@ -489,6 +604,8 @@ pub struct Drawing {
     pub paths: Vec<PathPrim>,
     pub texts: Vec<TextPrim>,
     pub hits: Vec<Hit>,
+    /// each line series' path as drawn (smoothed or not), for its selection halo
+    pub lines: Vec<(Element, String)>,
 }
 
 impl Shape {
@@ -542,6 +659,56 @@ impl Drawing {
         }
         bb.map(|(a, b, c, d)| (a, b, c - a, d - b))
     }
+
+    /// An outline that follows the selected element's own shape, as Excel draws it: a halo
+    /// along a line with a handle at each point, an outline round each bar, slice or label.
+    /// Returns (halo path, outline path, handle centres).
+    pub fn selection(&self, el: Element, point: Option<usize>) -> (String, String, Vec<(f32, f32)>) {
+        let hits: Vec<&Hit> = self.hits.iter().filter(|h| h.el == el && (point.is_none() || h.point == point)).collect();
+        // a line (or the top of an area): its segments belong to the whole series
+        let segs: Vec<&Hit> = self.hits.iter().filter(|h| h.el == el && matches!(h.shape, Shape::Seg(..))).collect();
+        let is_line = !segs.is_empty();
+        let (mut halo, mut outline, mut handles) = (String::new(), String::new(), vec![]);
+        if let Some((_, d)) = self.lines.iter().find(|(e, _)| *e == el).filter(|_| point.is_none()) {
+            halo = d.clone();
+        } else if is_line && point.is_none() {
+            for h in &segs {
+                if let Shape::Seg(x1, y1, x2, y2) = h.shape {
+                    halo.push_str(&format!("M {:.1} {:.1} L {:.1} {:.1} ", x1, y1, x2, y2));
+                }
+            }
+        }
+        for h in hits {
+            match h.shape {
+                // on a line the point boxes become handles
+                Shape::Rect(x, y, w, hh) if is_line => {
+                    if h.point.is_some() {
+                        handles.push((x + w / 2.0, y + hh / 2.0));
+                    }
+                }
+                Shape::Rect(x, y, w, hh) => {
+                    outline.push_str(&rect_d(x - 1.5, y - 1.5, w + 3.0, hh + 3.0));
+                    outline.push(' ');
+                }
+                Shape::Wedge { cx, cy, r0, r1, a0, a1 } => {
+                    let mut pts = circle_pts(cx, cy, r1 + 1.5, a0, a1);
+                    if r0 > 0.0 {
+                        pts.extend(circle_pts(cx, cy, (r0 - 1.5).max(0.0), a1, a0));
+                    } else {
+                        pts.push((cx, cy));
+                    }
+                    outline.push_str(&poly_d(&pts, true));
+                    outline.push(' ');
+                }
+                Shape::Seg(..) => {}
+            }
+        }
+        // a few hundred handles would only hide the line
+        if handles.len() > 200 {
+            handles.clear();
+        }
+        (halo, outline, handles)
+    }
 }
 
 const TEXT: u32 = 0x595959;
@@ -590,6 +757,24 @@ fn poly_d(pts: &[(f32, f32)], close: bool) -> String {
     }
     if close {
         s.push_str(" Z");
+    }
+    s
+}
+
+/// A smoothed line through the points (Catmull-Rom curves, close to Excel's smoothed lines).
+fn smooth_d(pts: &[(f32, f32)]) -> String {
+    if pts.len() < 3 {
+        return poly_d(pts, false);
+    }
+    let mut s = format!("M {:.1} {:.1}", pts[0].0, pts[0].1);
+    for i in 0..pts.len() - 1 {
+        let p0 = pts[i.saturating_sub(1)];
+        let (p1, p2) = (pts[i], pts[i + 1]);
+        let p3 = pts[(i + 2).min(pts.len() - 1)];
+        let k = 1.0 / 6.0;
+        let c1 = (p1.0 + (p2.0 - p0.0) * k, p1.1 + (p2.1 - p0.1) * k);
+        let c2 = (p2.0 - (p3.0 - p1.0) * k, p2.1 - (p3.1 - p1.1) * k);
+        s.push_str(&format!(" C {:.1} {:.1} {:.1} {:.1} {:.1} {:.1}", c1.0, c1.1, c2.0, c2.1, p2.0, p2.1));
     }
     s
 }
@@ -674,7 +859,11 @@ fn fmt_axis(v: f64, fmt: &str, step: f64) -> String {
         let t: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
         return if t == "-" || t == "£ -" { "0".into() } else { t };
     }
-    let dec = if step >= 1.0 { 0 } else { (-step.log10().floor()) as usize };
+    // as many decimals as the step needs: a step of 2.5 shows 7.5, not 8
+    let dec = (0..=10usize).find(|d| {
+        let m = step * 10f64.powi(*d as i32);
+        (m - m.round()).abs() < 1e-6 * m.abs().max(1.0)
+    }).unwrap_or(2);
     let s = format!("{:.*}", dec, v);
     if v.abs() >= 10000.0 && dec == 0 { numfmt::format_number(v, "#,##0").text } else { s }
 }
@@ -1368,20 +1557,25 @@ fn draw_cartesian(d: &mut Drawing, ch: &Chart, data: &[SeriesData], a: &Area, _f
                     prev_top = top;
                 } else {
                     let lc = line_of(ch, si);
-                    let mut dd = String::new();
-                    let mut pen: Option<(f32, f32)> = None;
+                    // the line in runs of points: an empty cell breaks it unless set to connect
+                    let mut runs: Vec<Vec<(f32, f32)>> = vec![vec![]];
                     for p in &pts {
                         match p {
-                            Some((x, y)) => {
-                                dd.push_str(&format!("{} {:.1} {:.1} ", if pen.is_some() { "L" } else { "M" }, x, y));
-                                if let Some((px, py)) = pen {
-                                    d.hits.push(Hit { el: Element::Series(si), point: None, shape: Shape::Seg(px, py, *x, *y) });
-                                }
-                                pen = Some((*x, *y));
-                            }
-                            None => pen = None,
+                            Some(q) => runs.last_mut().unwrap().push(*q),
+                            None if ch.blanks == Blanks::Span => {}
+                            None => runs.push(vec![]),
                         }
                     }
+                    let smooth = f.smooth.unwrap_or(false);
+                    let mut dd = String::new();
+                    for run in runs.iter().filter(|r| !r.is_empty()) {
+                        dd.push_str(&if smooth { smooth_d(run) } else { poly_d(run, false) });
+                        dd.push(' ');
+                        for w in run.windows(2) {
+                            d.hits.push(Hit { el: Element::Series(si), point: None, shape: Shape::Seg(w[0].0, w[0].1, w[1].0, w[1].1) });
+                        }
+                    }
+                    d.lines.push((Element::Series(si), dd.clone()));
                     d.paths.push(PathPrim { d: dd, fill: None, stroke: Some(lc), width: f.width.map(|w| pt(w, z)).unwrap_or(2.25 * z) });
                     if f.markers.unwrap_or(ch.markers) && ncat <= 60 {
                         let mf = fill_of(ch, si);
@@ -1508,6 +1702,7 @@ pub fn apply_prop(ch: &mut Chart, el: Element, key: &str, value: &str, default_s
                 "s-line" => s.fmt.line = parse_colour(value)?,
                 "s-width" => s.fmt.width = parse_opt_num(value)?.map(|n| (n as f32).clamp(0.25, 20.0)),
                 "s-markers" => s.fmt.markers = Some(parse_bool(value)),
+                "s-smooth" => s.fmt.smooth = Some(parse_bool(value)),
                 "s-labels" => s.fmt.labels = Some(parse_bool(value)),
                 "s-shown" => s.fmt.hidden = !parse_bool(value),
                 k if k.starts_with("p-fill:") => {

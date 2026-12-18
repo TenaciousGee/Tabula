@@ -229,7 +229,7 @@ impl App {
             if self.fd_then_pending {
                 self.fd_then_pending = false;
                 if let Some(p) = self.pending.take() {
-                    self.run_pending(p);
+                    self.after_saving(p);
                 }
             }
         }

@@ -91,6 +91,7 @@ pub fn read_sheet_extras(path: &Path, wb: &mut Workbook) {
         let Some(si) = wb.sheet_index(&name) else { continue };
         let Some((part, _)) = wb_rels.get(&rid).cloned() else { continue };
         if let Some(full) = read_part(&mut z, &part) {
+            read_outline(&full, &mut wb.sheets[si]);
             // page settings sit before and after the cell data; skip the (possibly huge) middle
             let sx = match (full.find("<sheetData"), full.rfind("</sheetData>")) {
                 (Some(a), Some(b)) if b > a => format!("{}{}", &full[..a], &full[b..]),
@@ -130,7 +131,30 @@ pub fn read_sheet_extras(path: &Path, wb: &mut Workbook) {
                 pg.center_h = on("horizontalCentered");
             }
             pg.page_numbers = sx.contains("&amp;P") || sx.contains("&P");
+            // manual page breaks and the Page Break Preview view
+            for (tag, cols) in [("rowBreaks", false), ("colBreaks", true)] {
+                let re_b = regex::Regex::new(&format!(r"(?s)<(?:\w+:)?{0}[\s>].*?</(?:\w+:)?{0}>", tag)).unwrap();
+                if let Some(m) = re_b.find(&sx) {
+                    let re_k = regex::Regex::new(r"<(?:\w+:)?brk\s[^>]*>").unwrap();
+                    let mut v: Vec<u32> = re_k
+                        .find_iter(m.as_str())
+                        .filter(|k| !matches!(attr(k.as_str(), "pt").as_deref(), Some("1") | Some("true")))
+                        .filter_map(|k| attr(k.as_str(), "id")?.parse().ok())
+                        .filter(|id: &u32| *id > 0)
+                        .collect();
+                    v.sort_unstable();
+                    v.dedup();
+                    if cols {
+                        pg.col_breaks = v;
+                    } else {
+                        pg.row_breaks = v;
+                    }
+                }
+            }
             wb.sheets[si].validations = read_validations(&sx);
+            if let Some(m) = regex::Regex::new(r"<(?:\w+:)?sheetView\s[^>]*>").unwrap().find(&sx) {
+                wb.sheets[si].page_break_preview = attr(m.as_str(), "view").as_deref() == Some("pageBreakPreview");
+            }
         }
         // notes
         let srels = rels_of(&mut z, &part);
@@ -325,4 +349,33 @@ pub fn post_process(path: &Path, books: &[(String, Vec<String>)], wb: &Workbook)
     }
     std::fs::rename(&tmp, path).map_err(e)?;
     Ok(())
+}
+
+/// Row and column groups (Data > Group): the `outlineLevel` of each `<row>` and `<col>`.
+/// Collapsed groups are already hidden rows and columns.
+fn read_outline(xml: &str, sh: &mut crate::workbook::Sheet) {
+    if !xml.contains("outlineLevel=") {
+        return;
+    }
+    let level = |tag: &str| attr(tag, "outlineLevel").and_then(|v| v.parse::<u8>().ok()).filter(|l| *l > 0).map(|l| l.min(7));
+    let re_row = regex::Regex::new(r"<(?:\w+:)?row\s[^>]*>").unwrap();
+    for m in re_row.find_iter(xml) {
+        let tag = m.as_str();
+        if !tag.contains("outlineLevel") {
+            continue;
+        }
+        if let (Some(l), Some(r)) = (level(tag), attr(tag, "r").and_then(|v| v.parse::<u32>().ok()).filter(|r| *r > 0)) {
+            sh.row_outline.insert(r - 1, l);
+        }
+    }
+    let re_col = regex::Regex::new(r"<(?:\w+:)?col\s[^>]*>").unwrap();
+    for m in re_col.find_iter(xml) {
+        let tag = m.as_str();
+        let Some(l) = level(tag) else { continue };
+        let min = attr(tag, "min").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        let max = attr(tag, "max").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0).min(crate::address::MAX_COLS);
+        for c in min.max(1)..=max {
+            sh.col_outline.insert(c - 1, l);
+        }
+    }
 }

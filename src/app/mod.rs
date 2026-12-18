@@ -12,6 +12,10 @@ pub mod links_ui;
 pub mod formula_hl;
 pub mod validation_ui;
 pub mod settings;
+pub mod qat;
+pub mod jobs;
+pub mod selectdata;
+pub mod breaks;
 pub mod render;
 
 use crate::{AppWindow, Dlg, State};
@@ -53,6 +57,8 @@ pub enum Drag {
     RowResize { row: u32, start: f32, orig: f32 },
     /// resizing a chart data range by its handle: series, which range (0 name, 1 categories, 2 values), fixed corner
     RefResize { series: usize, which: u8, r1: u32, c1: u32 },
+    /// dragging a page break or the print area's edge in Page Break Preview
+    PageBreak(breaks::PbpHit),
 }
 
 /// A chart data range drawn on the sheet while its chart is selected.
@@ -63,6 +69,8 @@ pub struct RefBox {
     pub which: u8,
     /// Colour of a formula reference (None: chart range colours by `which`).
     pub colour: Option<u32>,
+    /// shade the cells as well as outlining them (the data behind a clicked series)
+    pub tint: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +198,17 @@ pub struct App {
     pub dv_items: Vec<tabula::value::Value>,
     pub settings: settings::Settings,
     pub settings_before: Option<settings::Settings>,
+    pub qat_edit: Vec<String>,
+    pub pbp_hits: Vec<breaks::PbpHit>,
+    /// a file being opened or saved in the background
+    pub job: Option<jobs::Job>,
+    /// what to do once the save in progress has finished (close, exit, open)
+    pub after_save: Option<Pending>,
+    pub saving_was_dirty: bool,
+    /// the Select Data Source dialog, while it's open
+    pub select_data: Option<selectdata::SelectData>,
+    /// the Quick Format popup beside a clicked chart element
+    pub quick_fmt: bool,
     pub desktop: settings::Desktop,
     pub sheet_colours: settings::SheetColours,
     /// Bumped on every change to the workbook (drives chart redraws).
@@ -328,6 +347,13 @@ impl App {
             dv_items: vec![],
             settings: settings::Settings::load(),
             settings_before: None,
+            qat_edit: Vec::new(),
+            pbp_hits: Vec::new(),
+            job: None,
+            after_save: None,
+            saving_was_dirty: false,
+            select_data: None,
+            quick_fmt: false,
             desktop: Default::default(),
             sheet_colours: Default::default(),
             rev: 0,

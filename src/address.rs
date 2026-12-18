@@ -91,6 +91,11 @@ impl Range {
         }
         format!("{}:{}", CellRef::new(self.r1, self.c1).to_a1(), CellRef::new(self.r2, self.c2).to_a1())
     }
+    /// Absolute A1 form ($A$1 or $A$1:$B$5), as charts store their references.
+    pub fn to_a1_abs(&self) -> String {
+        let one = |r: u32, c: u32| format!("${}${}", col_to_letters(c), r + 1);
+        if self.r1 == self.r2 && self.c1 == self.c2 { one(self.r1, self.c1) } else { format!("{}:{}", one(self.r1, self.c1), one(self.r2, self.c2)) }
+    }
     pub fn intersect(&self, o: &Range) -> Option<Range> {
         let r1 = self.r1.max(o.r1);
         let c1 = self.c1.max(o.c1);

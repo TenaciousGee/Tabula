@@ -108,12 +108,35 @@ impl App {
                     .iter()
                     .map(|t| ChartTextVM { x: t.x, y: t.y, w: t.w, h: t.h, text: t.text.clone().into(), size: t.size, color: col(t.color), bold: t.bold, align: t.align as i32, rot: t.rotate, wrap: t.wrap })
                     .collect();
-                self.chart_cache[i] = Some(ChartCache { key, drawing: chart::Drawing { paths: vec![], texts: vec![], hits: d.hits }, paths: ModelRc::new(VecModel::from(paths)), texts: ModelRc::new(VecModel::from(texts)) });
+                self.chart_cache[i] = Some(ChartCache { key, drawing: chart::Drawing { paths: vec![], texts: vec![], hits: d.hits, lines: d.lines }, paths: ModelRc::new(VecModel::from(paths)), texts: ModelRc::new(VecModel::from(texts)) });
             }
             let sb = self.element_box(i);
             let cc = self.chart_cache[i].as_ref().unwrap();
             let (sx, sy, sw, sh) = sb.unwrap_or((0.0, 0.0, 0.0, 0.0));
-            let vm = ChartVM { index: i as i32, x: if frozen { x } else { x - fw }, y: if frozen { y } else { y - fh }, w, h, selected: self.sel_chart == Some(i), paths: cc.paths.clone(), texts: cc.texts.clone(), sel_show: sb.is_some(), sel_x: sx, sel_y: sy, sel_w: sw, sel_h: sh };
+            // the selected element's outline follows its own shape
+            let (halo, outline, handles) = match (sb, self.chart_el) {
+                (Some(_), Some((el, pt))) => cc.drawing.selection(el, pt),
+                _ => (String::new(), String::new(), vec![]),
+            };
+            let handles: Vec<crate::PtVM> = handles.into_iter().map(|(x, y)| crate::PtVM { x, y }).collect();
+            let vm = ChartVM {
+                index: i as i32,
+                x: if frozen { x } else { x - fw },
+                y: if frozen { y } else { y - fh },
+                w,
+                h,
+                selected: self.sel_chart == Some(i),
+                paths: cc.paths.clone(),
+                texts: cc.texts.clone(),
+                sel_show: sb.is_some(),
+                sel_x: sx,
+                sel_y: sy,
+                sel_w: sw,
+                sel_h: sh,
+                sel_halo: halo.into(),
+                sel_outline: outline.into(),
+                sel_handles: ModelRc::new(VecModel::from(handles)),
+            };
             if frozen {
                 vf.push(vm);
             } else {
@@ -362,7 +385,7 @@ impl App {
         self.after_change();
     }
 
-    fn rebuild_series(wb: &Workbook, ch: &mut Chart, by_rows: Option<bool>) {
+    pub(crate) fn rebuild_series(wb: &Workbook, ch: &mut Chart, by_rows: Option<bool>) {
         if let Some(src) = ch.source.clone() {
             let (series, rows) = chart::build_series(wb, &src.sheet, src.range, ch.kind, by_rows);
             ch.series = series;
@@ -469,6 +492,7 @@ impl App {
         let show = ap.is_some() && self.pivot_fieldlist;
         st.set_pivot_pane(show);
         self.render_fmt_pane();
+        self.render_quick_fmt();
         let Some(pi) = ap else { return };
         let p = self.wb.sheet().pivots[pi].clone();
         st.set_pivot_name(p.name.clone().into());
@@ -945,7 +969,7 @@ impl App {
         }
     }
 
-    fn parse_ref(&self, text: &str) -> Option<DataRef> {
+    pub(crate) fn parse_ref(&self, text: &str) -> Option<DataRef> {
         let t = text.trim().trim_start_matches('=');
         if t.contains('!') {
             let r = DataRef::parse(t)?;
@@ -1174,6 +1198,12 @@ impl App {
         if let Some(v) = self.validation_menu(kind) {
             return v;
         }
+        if let Some(v) = self.qat_menu(kind) {
+            return v;
+        }
+        if let Some(v) = self.breaks_menu(kind) {
+            return v;
+        }
         match kind {
             "calc-options" => {
                 return vec![
@@ -1310,7 +1340,7 @@ impl App {
 
     /// Commands for charts and PivotTables. Returns false if `cmd` isn't one of them.
     pub fn object_command(&mut self, cmd: &str) -> bool {
-        if self.chart_fmt_command(cmd) || self.notes_command(cmd) || self.print_command(cmd) || self.links_command(cmd) || self.validation_command(cmd) || self.settings_command(cmd) {
+        if self.chart_fmt_command(cmd) || self.notes_command(cmd) || self.print_command(cmd) || self.links_command(cmd) || self.validation_command(cmd) || self.settings_command(cmd) || self.qat_command(cmd) || self.select_data_command(cmd) || self.quick_fmt_command(cmd) || self.breaks_command(cmd) {
             return true;
         }
         match cmd {
@@ -1367,11 +1397,7 @@ impl App {
                     }
                 });
             }
-            "chart-select-data" => {
-                let Some(ch) = self.sel_chart.and_then(|i| self.wb.sheet().charts.get(i)).cloned() else { return true };
-                let cur = ch.source.map(|s| s.to_formula()).unwrap_or_default();
-                self.prompt("chart-data", "Select Data Source", "Chart data range:", &cur);
-            }
+            "chart-select-data" => self.open_select_data(),
             "chart-title-edit" => {
                 let Some(ch) = self.sel_chart.and_then(|i| self.wb.sheet().charts.get(i)).cloned() else { return true };
                 self.prompt("chart-title", "Chart Title", "Title:", &ch.title);

@@ -23,7 +23,19 @@ pub(crate) fn menu_icon(cmd: &str) -> &'static str {
     match c {
         "cut" | "chart-cut" => "cut",
         "copy" | "chart-copy" => "copy",
-        "paste" | "paste-special" | "paste-values" | "paste-formats" | "paste-transpose" | "paste-negative" => "paste",
+        "paste" | "paste-formulas" => "paste",
+        "paste-special" => "paste-special",
+        "paste-values" => "paste-values",
+        "paste-formats" => "paste-formats",
+        "paste-values-formats" => "paste-values-formats",
+        "paste-transpose" => "paste-transpose",
+        "paste-widths" => "paste-widths",
+        "paste-negative" => "paste-negative",
+        "convert-text" => "convert-text",
+        "text-to-columns" => "text-cols",
+        "save-as" => "save-as",
+        "page-break-preview" | "view-normal" => "page-break-preview",
+        "break-insert" | "break-remove" | "breaks-reset" => "page-break",
         "insert-cells-dialog" | "insert-cols" | "insert-rows" | "new-sheet" => "insert",
         "delete-cells-dialog" | "delete-cols" | "delete-rows" | "tab-delete" | "chart-delete" | "pv-delete" => "delete",
         "clear-contents" | "clear-formats" | "clear-all" | "pv-clear" | "filter-clear" => "clear",
@@ -108,9 +120,10 @@ impl App {
                 mi("Paste Formulas", "paste-formulas"),
                 mk("Paste Values", "paste-values", "Ctrl+Shift+V"),
                 mi("Paste Formatting", "paste-formats"),
+                mi("Values and Source Formatting", "paste-values-formats"),
                 mi("Transpose", "paste-transpose"),
                 mi("Paste as Negative", "paste-negative"),
-                mi("Keep Source Column Widths", "paste-widths"),
+                mi("Column Widths", "paste-widths"),
                 sep(),
                 mk("Paste Special…", "paste-special", "Ctrl+Alt+V"),
             ],
@@ -225,7 +238,7 @@ impl App {
                 mi("Freeze First Column", "freeze-first-col"),
             ],
             "context-cell" | "context-col" | "context-row" => {
-                let mut v = vec![mk("Cut", "cut", "Ctrl+X"), mk("Copy", "copy", "Ctrl+C"), mk("Paste", "paste", "Ctrl+V"), mi("Paste Values", "paste-values"), mi("Paste Formatting", "paste-formats"), mi("Paste Transpose", "paste-transpose"), mi("Paste as Negative", "paste-negative"), mk("Paste Special…", "paste-special", "Ctrl+Alt+V"), sep()];
+                let mut v = vec![mk("Cut", "cut", "Ctrl+X"), mk("Copy", "copy", "Ctrl+C"), MenuEntryVM { label: "Paste Options:".into(), cmd: "@paste-row".into(), ..Default::default() }, mk("Paste Special…", "paste-special", "Ctrl+Alt+V"), sep(), mi("Convert to Text", "convert-text"), sep()];
                 match kind {
                     "context-col" => {
                         v.extend([mi("Insert", "insert-cols"), mi("Delete", "delete-cols"), mi("Clear Contents", "clear-contents"), sep(), mi("Format Cells…", "format-cells"), mi("Column Width…", "col-width"), mi("Hide", "hide-cols"), mi("Unhide", "unhide-cols"), sep(), mi("Group", "group")]);
@@ -254,6 +267,9 @@ impl App {
                         }
                         v.push(chk("Show All Notes", "notes-show-all", self.show_all_notes));
                     }
+                }
+                if self.pbp_on() {
+                    v.extend([sep(), mi("Insert Page Break", "break-insert"), mi("Remove Page Break", "break-remove"), mi("Reset All Page Breaks", "breaks-reset"), sep(), mi("Set Print Area", "print-area-set"), mi("Reset Print Area", "print-area-clear")]);
                 }
                 v
             }
@@ -641,11 +657,16 @@ impl App {
             "paste-formats" => self.do_paste(PasteOpts { what: PasteWhat::Formats, ..Default::default() }),
             "paste-transpose" => self.do_paste(PasteOpts { transpose: true, ..Default::default() }),
             "paste-negative" => self.do_paste(PasteOpts { what: PasteWhat::Negative, ..Default::default() }),
-            "paste-widths" => {
-                self.do_paste(PasteOpts::default());
-                self.do_paste(PasteOpts { what: PasteWhat::ColumnWidths, ..Default::default() });
-            }
+            "paste-widths" => self.do_paste(PasteOpts { what: PasteWhat::ColumnWidths, ..Default::default() }),
             "paste-special" => self.open_dialog("paste-special"),
+            "paste-values-formats" => self.do_paste(PasteOpts { what: PasteWhat::ValuesAndFormats, ..Default::default() }),
+            "convert-text" => {
+                self.checkpoint();
+                let sel = self.sel();
+                ops::convert_to_text(&mut self.wb, si, sel);
+                self.after_change();
+                self.status = "Converted the selection to text".into();
+            }
             "format-painter" => {
                 if self.painter.is_some() {
                     self.painter = None;
@@ -1328,6 +1349,7 @@ impl App {
     pub fn run_pending(&mut self, p: Pending) {
         match p {
             Pending::Exit => {
+                self.remember_window();
                 let _ = slint::quit_event_loop();
             }
             Pending::Close => {
@@ -1363,25 +1385,7 @@ impl App {
     }
 
     pub fn open_path(&mut self, p: &std::path::Path) {
-        match tabula::io::open(p) {
-            Ok(wb) => {
-                self.wb = wb;
-                self.undo.clear();
-                self.redo.clear();
-                self.clip = None;
-                self.marquee = false;
-                self.tab_first = 0;
-                self.add_recent(p);
-                for i in 0..self.wb.sheets.len() {
-                    if self.wb.sheets[i].autofilter.is_some() {
-                        ops::apply_filters(&mut self.wb, i);
-                    }
-                }
-                self.status = format!("Opened {}", p.display());
-                self.note_links();
-            }
-            Err(e) => self.message("Tabula", &format!("Couldn't open {}.\n\n{}", p.display(), e)),
-        }
+        self.start_open(p);
     }
 
     /// Tell the user when a workbook takes values from other workbooks (as Excel's security bar does).
@@ -1430,25 +1434,9 @@ impl App {
         }
     }
 
+    /// Starts saving; returns true if the save has started (it finishes in the background).
     pub fn save_to(&mut self, path: &std::path::Path) -> bool {
-        let path = path.to_path_buf();
-        match tabula::io::save(&self.wb, &path) {
-            Ok(warnings) => {
-                self.wb.path = Some(path.clone());
-                self.wb.dirty = false;
-                self.add_recent(&path);
-                self.status = format!("Saved {}", path.display());
-                if !warnings.is_empty() {
-                    self.message("Saved with notes", &warnings.join("\n\n"));
-                }
-                self.refresh();
-                true
-            }
-            Err(e) => {
-                self.message("Tabula", &format!("Couldn't save the file.\n\n{}", e));
-                false
-            }
-        }
+        self.start_save(path)
     }
 
     pub fn set_font_from_combo(&mut self, f: &str) {

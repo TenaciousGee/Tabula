@@ -29,6 +29,8 @@ pub enum PasteWhat {
     Values,
     Formats,
     ValuesAndNumberFormats,
+    /// values with all of the source formatting (Excel's "Values & Source Formatting")
+    ValuesAndFormats,
     AllExceptBorders,
     ColumnWidths,
     Negative,
@@ -180,9 +182,12 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
                                 new.style = wb.intern_style(st);
                             }
                         }
-                        PasteWhat::Values | PasteWhat::ValuesAndNumberFormats => {
+                        PasteWhat::Values | PasteWhat::ValuesAndNumberFormats | PasteWhat::ValuesAndFormats => {
                             new.formula = None;
                             new.value = apply_op(opts.op, &existing.value, &src_cell.value);
+                            if opts.what == PasteWhat::ValuesAndFormats {
+                                new.style = src_cell.style;
+                            }
                             if opts.what == PasteWhat::ValuesAndNumberFormats {
                                 let mut st = wb.style(existing.style).clone();
                                 st.num_fmt = wb.style(src_cell.style).num_fmt.clone();
@@ -1003,6 +1008,26 @@ pub fn text_to_columns_ex(wb: &mut Workbook, sheet: usize, range: Range, o: &TcO
     maxn
 }
 
+/// "Convert to Text": Text to Columns with Delimited, Tab and column format Text,
+/// applied to every column of the selection. Numbers, dates and formula results
+/// become text exactly as Excel's wizard leaves them.
+pub fn convert_to_text(wb: &mut Workbook, sheet: usize, range: Range) {
+    let (_, uc) = wb.sheets[sheet].used_extent();
+    let last = range.c2.min(uc.saturating_sub(1));
+    let o = TcOptions {
+        mode: SplitMode::Delimited { delims: vec!['\t'], consecutive: false, qualifier: Some('"') },
+        formats: vec![ColFmt::Text],
+        decimal_sep: '.',
+        thousands_sep: ',',
+        trailing_minus: true,
+    };
+    // right to left so a cell holding a tab never spills over a column still to be done
+    for c in (range.c1..=last).rev() {
+        let r = Range { c1: c, c2: c, ..range };
+        text_to_columns_ex(wb, sheet, r, &o, (range.r1, c));
+    }
+}
+
 /// Returns number of columns produced.
 pub fn text_to_columns(wb: &mut Workbook, sheet: usize, range: Range, mode: &SplitMode, dest: (u32, u32)) -> u32 {
     let col = range.c1;
@@ -1182,6 +1207,29 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
         sh.collapsed_cols = shift_set(&sh.collapsed_cols, at, count);
     }
     sh.merges = sh.merges.iter().filter_map(|m| shift_range(*m, axis, at, count)).collect();
+    // the print area and manual page breaks move with the rows and columns
+    sh.print_area = sh.print_area.and_then(|r| shift_range(r, axis, at, count));
+    {
+        let brk = if axis == Axis::Rows { &mut sh.page.row_breaks } else { &mut sh.page.col_breaks };
+        let (a, n) = (at as i64, count);
+        *brk = brk
+            .iter()
+            .filter_map(|b| {
+                let b = *b as i64;
+                if b < a {
+                    Some(b)
+                } else if n < 0 && b < a - n {
+                    // its row was deleted: the break goes to where the next row now is
+                    Some(a)
+                } else {
+                    Some(b + n)
+                }
+            })
+            .filter(|b| *b > 0)
+            .map(|b| b as u32)
+            .collect();
+        brk.dedup();
+    }
     for cf in sh.cond_formats.iter_mut() {
         if let Some(r) = shift_range(cf.range, axis, at, count) {
             cf.range = r;

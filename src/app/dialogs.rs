@@ -1081,7 +1081,7 @@ impl App {
                 st.set_dialog("".into());
                 if self.save(false) {
                     if let Some(p) = self.pending.take() {
-                        self.run_pending(p);
+                        self.after_saving(p);
                     }
                 } else if st.get_dialog() == "file" {
                     // built-in Save As is open: continue the pending close/exit after it saves

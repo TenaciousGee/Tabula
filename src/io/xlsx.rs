@@ -43,12 +43,33 @@ fn conv_border(b: &umya::Border, theme: &umya::structs::drawing::Theme) -> Borde
     Border { style, color: conv_color(b.get_color(), theme).unwrap_or(0) }
 }
 
+/// The short date format of the computer's region (from LC_ALL, LC_TIME or LANG), used for
+/// Excel's built-in short date.
+pub fn short_date() -> &'static str {
+    static D: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    D.get_or_init(|| {
+        let loc = ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).unwrap_or_default();
+        let region = loc.split(['.', '@']).next().unwrap_or("").split('_').nth(1).unwrap_or("").to_uppercase();
+        let lang = loc.split('_').next().unwrap_or("").to_lowercase();
+        match region.as_str() {
+            "US" | "PH" | "FM" | "PW" | "MH" => "m/d/yyyy",
+            "CN" | "JP" | "KR" | "TW" | "HU" | "LT" | "SE" => "yyyy-mm-dd",
+            _ => "dd/mm/yyyy",
+        }
+    })
+}
+
 fn conv_style(s: &umya::Style, theme: &umya::structs::drawing::Theme) -> Style {
     let mut st = Style::default();
     if let Some(nf) = s.get_number_format() {
         let code = nf.get_format_code();
-        if !code.is_empty() {
-            st.num_fmt = code.to_string();
+        // Excel's built-in short date (14) and date-time (22) follow the computer's region,
+        // so a UK user sees 06/12/2026 where umya's table says m/d/yyyy
+        match *nf.get_number_format_id() {
+            14 => st.num_fmt = short_date().to_string(),
+            22 => st.num_fmt = format!("{} hh:mm", short_date()),
+            _ if !code.is_empty() => st.num_fmt = code.to_string(),
+            _ => {}
         }
     }
     if let Some(f) = s.get_font() {
@@ -137,11 +158,18 @@ fn hidden_sheet_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Roughly how long umya takes to parse each megabyte of a compressed .xlsx.
+const SECS_PER_MB: f32 = 0.22;
+
 pub fn read(path: &Path) -> Result<Workbook, String> {
     let hidden = hidden_sheet_names(path);
     let ext_books = super::xlsx_extra::external_books(path);
     let t0 = std::time::Instant::now();
+    crate::progress::phase(0.0, 0.6, crate::progress::estimate_secs(path, SECS_PER_MB));
     let book = umya::reader::xlsx::read(path).map_err(|e| format!("Could not read XLSX: {:?}", e))?;
+    let total_cells: usize = book.get_sheet_collection().iter().map(|ws| ws.get_cell_collection().len()).sum::<usize>().max(1);
+    let mut done_cells = 0usize;
+    crate::progress::phase(0.6, 0.85, 1.0);
     if crate::profiling() {
         eprintln!("umya read: {:.2?}", t0.elapsed());
     }
@@ -153,6 +181,10 @@ pub fn read(path: &Path) -> Result<Workbook, String> {
         // recently seen styles (cells next to each other usually share one)
         let mut recent: Vec<(umya::Style, u32)> = Vec::new();
         for cell in ws.get_cell_collection() {
+            done_cells += 1;
+            if done_cells % 4096 == 0 {
+                crate::progress::set(done_cells as f32 / total_cells as f32);
+            }
             let co = cell.get_coordinate();
             let (r, c) = (*co.get_row_num() - 1, *co.get_col_num() - 1);
             let value = match cell.get_raw_value() {
@@ -238,6 +270,7 @@ pub fn read(path: &Path) -> Result<Workbook, String> {
     if crate::profiling() {
         eprintln!("cells converted: {:.2?}", t0.elapsed());
     }
+    crate::progress::phase(0.85, 0.9, 0.2 + crate::progress::estimate_secs(path, 0.02));
     super::xlsx_charts::read_charts(path, &mut wb);
     if crate::profiling() { eprintln!("read_charts {:.2?}", t0.elapsed()); }
     super::xlsx_extra::read_sheet_extras(path, &mut wb);
@@ -349,7 +382,10 @@ fn xw_border(b: &Border) -> xw::FormatBorder {
 
 pub fn to_format(st: &Style) -> xw::Format {
     let mut f = xw::Format::new();
-    if st.num_fmt != "General" {
+    if st.num_fmt == short_date() {
+        // back to Excel's own short date, so it shows in each reader's regional style
+        f = f.set_num_format_index(14);
+    } else if st.num_fmt != "General" {
         f = f.set_num_format(&st.num_fmt);
     }
     if st.font_name != DEFAULT_FONT {
@@ -558,7 +594,27 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
     let mut book = xw::Workbook::new();
     let formats: Vec<xw::Format> = wb.styles.iter().map(to_format).collect();
     let mut warnings = Vec::new();
+    let mut chart_plan = super::xlsx_charts::ChartPlan::default();
+    let total_cells: usize = wb.sheets.iter().map(|s| s.cells.len()).sum::<usize>().max(1);
+    let mut cells_done = 0usize;
+    crate::progress::phase(0.0, 0.45, 1.0);
     for (si, sh) in wb.sheets.iter().enumerate() {
+        crate::progress::set(cells_done as f32 / total_cells as f32);
+        if sh.chartsheet {
+            let cs = book.add_chartsheet();
+            cs.set_name(&sh.name).map_err(e)?;
+            if sh.hidden && si != wb.active {
+                cs.set_hidden(true);
+            }
+            if si == wb.active && si != 0 {
+                cs.set_active(true);
+            }
+            if let Some(tc) = sh.tab_color {
+                cs.set_tab_color(xw::Color::RGB(tc));
+            }
+            warnings.extend(super::xlsx_charts::write_charts(cs, sh, wb, si, &mut chart_plan));
+            continue;
+        }
         let ws = book.add_worksheet();
         ws.set_name(&sh.name).map_err(e)?;
         if sh.hidden && si != wb.active {
@@ -592,6 +648,10 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             }
         }
         for ((r, c), cell) in sh.cells.iter() {
+            cells_done += 1;
+            if cells_done % 8192 == 0 {
+                crate::progress::set(cells_done as f32 / total_cells as f32);
+            }
             let (r, c16) = (*r, *c as u16);
             let fmt = &formats[cell.style as usize];
             if let Some(f) = &cell.formula {
@@ -668,7 +728,7 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
                 warnings.push(format!("Conditional format on {} skipped: {}", cf.range.to_a1(), er));
             }
         }
-        warnings.extend(super::xlsx_charts::write_charts(ws, sh, wb));
+        warnings.extend(super::xlsx_charts::write_charts(ws, sh, wb, si, &mut chart_plan));
         for ((r, c), cm) in &sh.comments {
             let mut note = xw::Note::new(cm.text.as_str()).set_visible(cm.visible);
             if !cm.author.is_empty() {
@@ -689,6 +749,17 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         }
         if let Some(pa) = sh.print_area {
             ws.set_print_area(pa.r1, pa.c1 as u16, pa.r2, pa.c2 as u16).map_err(e)?;
+        }
+        if !sh.page.row_breaks.is_empty() {
+            let v: Vec<u32> = sh.page.row_breaks.iter().copied().filter(|r| *r > 0 && *r < crate::address::MAX_ROWS).take(1023).collect();
+            ws.set_page_breaks(&v).map_err(e)?;
+        }
+        if !sh.page.col_breaks.is_empty() {
+            let v: Vec<u32> = sh.page.col_breaks.iter().copied().filter(|c| *c > 0 && *c < crate::address::MAX_COLS).take(1023).collect();
+            ws.set_vertical_page_breaks(&v).map_err(e)?;
+        }
+        if sh.page_break_preview {
+            ws.set_view_page_break_preview();
         }
         let pg = &sh.page;
         if *pg != crate::workbook::PageSetup::default() || sh.print_area.is_some() {
@@ -735,7 +806,10 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
     if !meta.is_empty() {
         warnings.push("PivotTables are saved as their current values with formatting. Tabula keeps their layout in the file so they can be refreshed when reopened in Tabula; Excel opens them as ordinary cells.".into());
     }
+    crate::progress::phase(0.45, 0.9, 0.1 + total_cells as f32 / 1_500_000.0);
     book.save(path).map_err(e)?;
+    crate::progress::phase(0.9, 1.0, 0.2 + total_cells as f32 / 3_000_000.0);
     super::xlsx_extra::post_process(path, &ext_books, wb)?;
+    super::xlsx_charts::post_charts(path, wb, &chart_plan)?;
     Ok(warnings)
 }

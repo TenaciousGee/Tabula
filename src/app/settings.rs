@@ -43,11 +43,27 @@ pub struct Settings {
     pub gridlines: Option<u32>,
     /// In dark mode, keep the sheet itself white (as Excel does by default).
     pub light_sheet_in_dark: bool,
+    /// Quick Access Toolbar commands, in order.
+    pub qat: Vec<String>,
+    /// Open maximised (true), or at the size and position Tabula had when it was last closed.
+    pub start_maximised: bool,
+    /// The window when Tabula was last closed.
+    pub window: Option<WindowGeom>,
+}
+
+/// The main window's place on screen (physical pixels), kept between sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowGeom {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub maximised: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: ThemeMode::System, accent: Some(ACCENTS[0].1), accent_title: true, gridlines: None, light_sheet_in_dark: false }
+        Settings { theme: ThemeMode::System, accent: Some(ACCENTS[0].1), accent_title: true, gridlines: None, light_sheet_in_dark: false, qat: super::qat::QAT_DEFAULT.iter().map(|s| s.to_string()).collect(), start_maximised: false, window: None }
     }
 }
 
@@ -78,6 +94,16 @@ impl Settings {
                 "title" => s.accent_title = v != "neutral",
                 "gridlines" => s.gridlines = if v == "default" { None } else { hex(v) },
                 "sheet_in_dark" => s.light_sheet_in_dark = v == "light",
+                "startup" => s.start_maximised = v == "maximised",
+                "window" => {
+                    let p: Vec<&str> = v.split(',').map(|x| x.trim()).collect();
+                    if p.len() == 5 {
+                        if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (p[0].parse(), p[1].parse(), p[2].parse(), p[3].parse()) {
+                            s.window = Some(WindowGeom { x, y, w, h, maximised: p[4] == "max" });
+                        }
+                    }
+                }
+                "qat" => s.qat = v.split(',').map(|c| c.trim().to_string()).filter(|c| super::qat::qat_info(c).is_some()).collect(),
                 _ => {}
             }
         }
@@ -86,7 +112,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "# Tabula settings\ntheme={}\naccent={}\ntitle={}\ngridlines={}\nsheet_in_dark={}\n",
+            "# Tabula settings\ntheme={}\naccent={}\ntitle={}\ngridlines={}\nsheet_in_dark={}\nqat={}\nstartup={}\n{}",
             match self.theme {
                 ThemeMode::System => "system",
                 ThemeMode::Light => "light",
@@ -95,7 +121,10 @@ impl Settings {
             self.accent.map(|c| format!("#{:06x}", c)).unwrap_or_else(|| "desktop".into()),
             if self.accent_title { "accent" } else { "neutral" },
             self.gridlines.map(|c| format!("#{:06x}", c)).unwrap_or_else(|| "default".into()),
-            if self.light_sheet_in_dark { "light" } else { "dark" }
+            if self.light_sheet_in_dark { "light" } else { "dark" },
+            self.qat.join(","),
+            if self.start_maximised { "maximised" } else { "last" },
+            self.window.map(|g| format!("window={},{},{},{},{}\n", g.x, g.y, g.w, g.h, if g.maximised { "max" } else { "normal" })).unwrap_or_default()
         );
         let _ = std::fs::create_dir_all(super::config_dir());
         let _ = std::fs::write(path(), text);
@@ -385,6 +414,7 @@ impl App {
             )
             .into(),
         );
+        d.set_set_start_max(self.settings.start_maximised);
         self.settings_before = Some(self.settings.clone());
         self.set_dialog("settings");
     }
@@ -415,6 +445,7 @@ impl App {
             _ => hex(&d.get_set_grid_custom()),
         };
         s.light_sheet_in_dark = d.get_set_light_sheet();
+        s.start_maximised = d.get_set_start_max();
         if s.theme == ThemeMode::System || s.accent.is_none() {
             self.desktop = desktop();
         }
@@ -464,5 +495,67 @@ impl App {
         let before = self.settings_before.clone();
         self.open_settings();
         self.settings_before = before;
+    }
+}
+
+impl App {
+    /// Puts the main window where the settings say, before it's shown: maximised, or at the
+    /// size and position it had when Tabula was last closed.
+    pub fn place_window(&self) {
+        let ui = self.ui();
+        let w = ui.window();
+        if self.settings.start_maximised {
+            w.set_maximized(true);
+            return;
+        }
+        if let Some(g) = self.settings.window {
+            if g.w >= 400 && g.h >= 300 {
+                w.set_size(slint::PhysicalSize::new(g.w, g.h));
+                // a window wholly off screen (a monitor since unplugged) is left to the desktop
+                if g.x > -10_000 && g.y > -10_000 && g.x < 20_000 && g.y < 20_000 {
+                    w.set_position(slint::PhysicalPosition::new(g.x, g.y));
+                }
+            }
+            if g.maximised {
+                w.set_maximized(true);
+                // setting the size first can undo a maximise asked for before the window
+                // exists, so ask again once it's on screen
+                let weak = ui.as_weak();
+                let tries = std::rc::Rc::new(std::cell::Cell::new(0));
+                let timer = std::rc::Rc::new(slint::Timer::default());
+                let t2 = timer.clone();
+                timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), move || {
+                    tries.set(tries.get() + 1);
+                    let Some(ui) = weak.upgrade() else { return };
+                    if ui.window().is_maximized() || tries.get() > 10 {
+                        t2.stop();
+                        return;
+                    }
+                    use slint::winit_030::WinitWindowAccessor;
+                    let _ = ui.window().with_winit_window(|w| w.set_maximized(true));
+                });
+                // the timer keeps itself alive until it has stopped
+                std::mem::forget(timer);
+            }
+        }
+    }
+
+    /// Notes the window's size and position as Tabula closes.
+    pub fn remember_window(&mut self) {
+        let geom = {
+            let ui = self.ui();
+            let w = ui.window();
+            let maximised = w.is_maximized();
+            let (size, pos) = (w.size(), w.position());
+            match (maximised, self.settings.window) {
+                // maximised: keep the size it had before, to come back to when un-maximised
+                (true, Some(prev)) => WindowGeom { maximised: true, ..prev },
+                _ => WindowGeom { x: pos.x, y: pos.y, w: size.width, h: size.height, maximised },
+            }
+        };
+        if geom.w >= 200 && geom.h >= 150 {
+            self.settings.window = Some(geom);
+            self.settings.save();
+        }
     }
 }

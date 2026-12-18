@@ -45,6 +45,8 @@ impl App {
             return;
         }
         let was = self.sel_chart == Some(i);
+        // the Quick Format popup shows again when the mouse is let go without moving the chart
+        self.quick_fmt = false;
         self.sel_chart = Some(i);
         self.sel_chart_sheet = self.wb.active;
         let hit = self.chart_cache.get(i).and_then(|c| c.as_ref()).and_then(|c| c.drawing.hit(x, y));
@@ -394,7 +396,7 @@ impl App {
             for (i, sp) in self.formula_refs.iter().enumerate() {
                 if sp.sheet == Some(si) {
                     let range = Range::new(sp.range.r1, sp.range.c1, sp.range.r2.min(tabula::address::MAX_ROWS - 1), sp.range.c2.min(tabula::address::MAX_COLS - 1));
-                    self.ref_boxes.push(super::RefBox { range, series: i, which: 9, colour: Some(sp.colour) });
+                    self.ref_boxes.push(super::RefBox { range, series: i, which: 9, colour: Some(sp.colour), tint: true });
                 }
             }
             return;
@@ -415,7 +417,7 @@ impl App {
             for (which, r) in [(0u8, &s.name_ref), (1, &s.cats), (2, &s.vals)] {
                 if let Some(r) = r {
                     if r.sheet.eq_ignore_ascii_case(&name) && !self.ref_boxes.iter().any(|b| b.range == r.range && b.which == which) {
-                        self.ref_boxes.push(super::RefBox { range: r.range, series: i, which, colour: None });
+                        self.ref_boxes.push(super::RefBox { range: r.range, series: i, which, colour: None, tint: only.is_some() });
                     }
                 }
             }
@@ -440,6 +442,9 @@ impl App {
     /// Values and categories that run alongside it in other series follow (as in Excel).
     pub fn ref_drag_to(&mut self, series: usize, which: u8, r1: u32, c1: u32, r: u32, c: u32) {
         let Some(ci) = self.sel_chart else { return };
+        // with one series selected, only its own range changes; with the whole chart selected,
+        // ranges running alongside follow so every series stays the same length (as in Excel)
+        let only_this = matches!(self.current_element().0, Element::Series(_));
         let ch = &mut self.wb.sheet_mut().charts[ci];
         let Some(s) = ch.series.get(series) else { return };
         let slot = match which {
@@ -472,7 +477,7 @@ impl App {
                     continue;
                 }
                 // ranges running alongside (same start) follow the change in length
-                if w != 0 && which != 0 && rf.sheet.eq_ignore_ascii_case(&old.sheet) {
+                if !only_this && w != 0 && which != 0 && rf.sheet.eq_ignore_ascii_case(&old.sheet) {
                     if tall && rf.range.cols() == 1 && rf.range.r1 == old.range.r1 && rf.range.r2 == old.range.r2 {
                         rf.range.r2 = (rf.range.r2 as i64 + dr2).max(rf.range.r1 as i64) as u32;
                     } else if wide && rf.range.rows() == 1 && rf.range.c1 == old.range.c1 && rf.range.c2 == old.range.c2 {
@@ -502,6 +507,10 @@ impl App {
     /// The selection made while picking becomes the field's reference.
     pub fn finish_ref_pick(&mut self) {
         let Some(key) = self.ref_pick.take() else { return };
+        if let Some(field) = key.strip_prefix("sd-") {
+            self.sd_pick_done(field, false);
+            return;
+        }
         let sel = self.sel();
         let r = chart::DataRef::new(&self.wb.sheet().name, sel);
         self.status.clear();
@@ -534,5 +543,118 @@ impl App {
         let d = __ui.global::<crate::Dlg>();
         d.set_cf_series(slint::ModelRc::new(slint::VecModel::from(series)));
         d.set_cf_cats(slint::ModelRc::new(slint::VecModel::from(cats)));
+    }
+}
+
+/// The Quick Format popup: a small panel beside a clicked chart element for its colour,
+/// line weight, markers, smoothing and data labels, with More Options… for the Format pane.
+impl App {
+    /// What the popup's colour sets for the selected element: (Format pane key, label).
+    fn qf_target(&self) -> Option<(&'static str, &'static str)> {
+        let ch = self.sel_chart_ref()?;
+        let line = matches!(ch.kind, ChartKind::Line | ChartKind::Scatter);
+        Some(match self.current_element() {
+            (Element::Series(_), Some(_)) => ("p-fill", "Point colour"),
+            (Element::Series(_), None) if line => ("s-line", "Line colour"),
+            (Element::Series(_), None) => ("s-fill", "Fill colour"),
+            (Element::Title, _) => ("t-color", "Text colour"),
+            (Element::Legend, _) => ("l-color", "Text colour"),
+            (Element::CatAxis | Element::ValAxis, _) => ("ax-color", "Text colour"),
+            (Element::Labels, _) => ("d-color", "Text colour"),
+            (Element::Plot, _) => ("pl-fill", "Fill colour"),
+            (Element::Area, _) => return None,
+        })
+    }
+
+    pub fn render_quick_fmt(&self) {
+        let ui = self.ui();
+        let st = ui.global::<State>();
+        let target = if self.quick_fmt && !self.fmt_pane { self.qf_target() } else { None };
+        let (Some((_, label)), Some(ch)) = (target, self.sel_chart_ref()) else {
+            st.set_qf_open(false);
+            return;
+        };
+        let (el, point) = self.current_element();
+        let name = self.chart_elements().into_iter().find(|e| e.0 == el).map(|e| e.1).unwrap_or_default();
+        let name = match (el, point) {
+            (Element::Series(i), Some(j)) => {
+                let data = chart::resolve(&self.wb, ch);
+                let cat = data.get(i).and_then(|d| d.cats.get(j)).cloned().unwrap_or_else(|| (j + 1).to_string());
+                format!("{}: point {}", name, cat)
+            }
+            _ => name,
+        };
+        st.set_qf_open(true);
+        st.set_qf_title(name.into());
+        st.set_qf_colour_label(label.into());
+        let line = matches!(ch.kind, ChartKind::Line | ChartKind::Scatter);
+        match el {
+            Element::Series(i) if point.is_none() => {
+                let s = ch.series.get(i).cloned().unwrap_or_default();
+                st.set_qf_series(true);
+                st.set_qf_line(line);
+                st.set_qf_width(s.fmt.width.unwrap_or(if line { 2.25 } else { 0.0 }));
+                st.set_qf_markers(s.fmt.markers.unwrap_or(ch.markers));
+                st.set_qf_smooth(s.fmt.smooth.unwrap_or(false));
+                st.set_qf_labels(s.fmt.labels.unwrap_or(ch.data_labels));
+            }
+            _ => {
+                st.set_qf_series(false);
+                st.set_qf_line(false);
+            }
+        }
+        st.set_qf_bold(match el { Element::Title => ch.title_fmt.bold, Element::Legend => ch.legend_fmt.bold, Element::Labels => ch.labels_fmt.bold, Element::ValAxis => ch.val_axis.text.bold, Element::CatAxis => ch.cat_axis.text.bold, _ => None }.unwrap_or(false));
+        st.set_qf_can_bold(matches!(el, Element::Title | Element::Legend | Element::Labels | Element::CatAxis | Element::ValAxis));
+    }
+
+    pub fn quick_fmt_command(&mut self, cmd: &str) -> bool {
+        if !cmd.starts_with("qf-") {
+            return false;
+        }
+        match cmd {
+            "qf-show" => {
+                // after a click that didn't move the chart
+                self.quick_fmt = self.qf_target().is_some();
+            }
+            "qf-close" => self.quick_fmt = false,
+            "qf-more" => {
+                self.quick_fmt = false;
+                self.fmt_pane = true;
+                self.fmt_key.clear();
+            }
+            c if c.starts_with("qf-colour:") => {
+                if let Some((key, _)) = self.qf_target() {
+                    self.fmt_set(key, &c[10..]);
+                }
+            }
+            c if c.starts_with("qf-width:") => self.fmt_set("s-width", &c[9..]),
+            "qf-markers" | "qf-smooth" | "qf-labels" => {
+                let (el, _) = self.current_element();
+                let Some(ch) = self.sel_chart_ref() else { return true };
+                let Element::Series(i) = el else { return true };
+                let f = ch.series.get(i).map(|s| s.fmt.clone()).unwrap_or_default();
+                let (key, now) = match cmd {
+                    "qf-markers" => ("s-markers", f.markers.unwrap_or(ch.markers)),
+                    "qf-smooth" => ("s-smooth", f.smooth.unwrap_or(false)),
+                    _ => ("s-labels", f.labels.unwrap_or(ch.data_labels)),
+                };
+                self.fmt_set(key, if now { "false" } else { "true" });
+            }
+            "qf-bold" => {
+                let (el, _) = self.current_element();
+                let Some(ch) = self.sel_chart_ref() else { return true };
+                let (key, now) = match el {
+                    Element::Title => ("t-bold", ch.title_fmt.bold.unwrap_or(false)),
+                    Element::Legend => ("l-bold", ch.legend_fmt.bold.unwrap_or(false)),
+                    Element::Labels => ("d-bold", ch.labels_fmt.bold.unwrap_or(false)),
+                    Element::CatAxis | Element::ValAxis => ("ax-bold", if el == Element::ValAxis { ch.val_axis.text.bold } else { ch.cat_axis.text.bold }.unwrap_or(false)),
+                    _ => return true,
+                };
+                self.fmt_set(key, if now { "false" } else { "true" });
+            }
+            _ => return false,
+        }
+        self.refresh();
+        true
     }
 }

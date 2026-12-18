@@ -222,6 +222,8 @@ pub struct Sheet {
     /// Spilling formulas: anchor cell -> (rows, columns) of the array.
     pub spill_src: HashMap<(u32, u32), (u32, u32)>,
     pub tab_color: Option<u32>,
+    /// A chart sheet (a sheet that is just one chart), as Excel has.
+    pub chartsheet: bool,
     // view state
     pub top_row: u32,
     pub left_col: u32,
@@ -232,6 +234,8 @@ pub struct Sheet {
     pub sel_more: Vec<Range>,
     pub zoom: f32,
     pub show_gridlines: bool,
+    /// Page Break Preview view (Excel's sheetView view="pageBreakPreview").
+    pub page_break_preview: bool,
     pub hidden: bool,
     pub charts: Vec<crate::chart::Chart>,
     pub pivots: Vec<crate::pivot::Pivot>,
@@ -334,12 +338,15 @@ pub struct PageSetup {
     pub headings: bool,
     pub center_h: bool,
     pub page_numbers: bool,
+    /// Manual page breaks: the first row (or column) of each new page, sorted. Excel's `brk id`.
+    pub row_breaks: Vec<u32>,
+    pub col_breaks: Vec<u32>,
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
         // Excel's "Normal" margins
-        PageSetup { paper: Paper::A4, landscape: false, fit: FitMode::None, scale: 100, margins: [0.75, 0.75, 0.7, 0.7], gridlines: false, headings: false, center_h: false, page_numbers: true }
+        PageSetup { paper: Paper::A4, landscape: false, fit: FitMode::None, scale: 100, margins: [0.75, 0.75, 0.7, 0.7], gridlines: false, headings: false, center_h: false, page_numbers: true, row_breaks: vec![], col_breaks: vec![] }
     }
 }
 

@@ -26,23 +26,17 @@ fn main() -> Result<(), slint::PlatformError> {
     // the window's app id matches the installed tabula.desktop, so desktops (KDE, GNOME) show
     // Tabula's icon on the title bar and task bar rather than a generic one
     let _ = slint::set_xdg_app_id("tabula");
-    let mut wb = tabula::workbook::Workbook::new();
+    let wb = tabula::workbook::Workbook::new();
+    // a file given on the command line (opened from the desktop) loads in the background
     let arg = std::env::args().nth(1).map(std::path::PathBuf::from);
-    let mut open_err = None;
-    if let Some(p) = &arg {
-        if p.exists() {
-            match tabula::io::open(p) {
-                Ok(w) => wb = w,
-                Err(e) => open_err = Some(e),
-            }
-        }
-    }
+    let mut startup = arg.filter(|p| p.exists()).map(|p| (p.clone(), app::jobs::spawn_open(p)));
     let app = Rc::new(RefCell::new(App::new(&ui, wb)));
     // theme: from Settings, following the desktop's light/dark choice and accent colour
     {
         let mut a = app.borrow_mut();
         a.desktop = tabula_desktop();
         a.apply_theme();
+        a.push_qat();
     }
     let theme_timer = slint::Timer::default();
     {
@@ -55,24 +49,19 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+    // a small file is ready almost at once: open straight into the main window
+    if let Some((_, h)) = &startup {
+        let t = std::time::Instant::now();
+        while !h.is_finished() && t.elapsed() < std::time::Duration::from_millis(300) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    if startup.as_ref().is_some_and(|(_, h)| h.is_finished()) {
+        let (p, h) = startup.take().unwrap();
+        finish_startup(&app, &p, h);
+    }
     {
         let mut a = app.borrow_mut();
-        if let Some(p) = &arg {
-            if a.wb.path.is_some() {
-                a.add_recent(p);
-            }
-        }
-        if a.wb.path.is_some() {
-            a.note_links();
-        }
-        if let Some(e) = open_err {
-            a.message("Tabula", &e);
-        }
-        for i in 0..a.wb.sheets.len() {
-            if a.wb.sheets[i].autofilter.is_some() {
-                tabula::ops::apply_filters(&mut a.wb, i);
-            }
-        }
         a.fix_active_visible();
     }
 
@@ -305,6 +294,16 @@ fn main() -> Result<(), slint::PlatformError> {
             a.refresh();
         }
     }));
+    api.on_backdrop_click(with!(a, move |x, y| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.sd_backdrop_click(x, y);
+        }
+    }));
+    api.on_menu_right_click(with!(a, move |x, y| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.menu_right_click(x, y);
+        }
+    }));
     api.on_open_menu(with!(a, move |kind, x, y| {
         if let Ok(mut a) = a.try_borrow_mut() {
             a.open_menu(&kind, x, y);
@@ -358,10 +357,18 @@ fn main() -> Result<(), slint::PlatformError> {
     // close request: prompt to save
     ui.window().on_close_requested(with!(a, move || {
         if let Ok(mut a) = a.try_borrow_mut() {
+            if a.saving() {
+                // closing now would leave a half-written file: close when the save is done
+                a.after_save = Some(app::Pending::Exit);
+                a.status = "Closing as soon as the save has finished…".into();
+                a.refresh();
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
             if a.wb.dirty {
                 a.request(app::Pending::Exit);
                 return slint::CloseRequestResponse::KeepWindowShown;
             }
+            a.remember_window();
         }
         slint::CloseRequestResponse::HideWindow
     }));
@@ -371,5 +378,90 @@ fn main() -> Result<(), slint::PlatformError> {
         a.refresh();
         a.focus_grid();
     }
-    ui.run()
+    // progress of files opening or saving in the background
+    let job_timer = slint::Timer::default();
+    {
+        let a = app.clone();
+        job_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(80), move || {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                if a.job.is_some() {
+                    a.poll_job();
+                }
+            }
+        });
+    }
+    // maximised, or where it was when last closed (Options > Start-up)
+    app.borrow().place_window();
+    let Some((path, handle)) = startup else { return ui.run() };
+
+    // a large file: show a small loading window until it's ready, then the main window
+    let splash = SplashWindow::new()?;
+    splash.set_file_name(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
+    splash.set_dark(app.borrow().effective_dark());
+    splash.show()?;
+    let splash_timer = slint::Timer::default();
+    {
+        let a = app.clone();
+        let ui_weak = ui.as_weak();
+        let sp_weak = splash.as_weak();
+        let mut pending = Some((path, handle));
+        let mut centred = 0;
+        splash_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(60), move || {
+            let Some(sp) = sp_weak.upgrade() else { return };
+            // the window only exists on screen after the first frame; place it then (twice,
+            // in case the window manager moved it on mapping)
+            if centred < 2 {
+                centre_on_screen(&sp);
+                centred += 1;
+            }
+            if !pending.as_ref().is_some_and(|(_, h)| h.is_finished()) {
+                sp.set_progress(tabula::progress::fraction());
+                return;
+            }
+            let Some((p, h)) = pending.take() else { return };
+            sp.set_progress(1.0);
+            finish_startup(&a, &p, h);
+            {
+                let mut a = a.borrow_mut();
+                a.refresh();
+                a.focus_grid();
+            }
+            // show the workbook before closing the loading window: with no window open for a
+            // moment, the app would think it had been closed and quit
+            if let Some(ui) = ui_weak.upgrade() {
+                let _ = ui.show();
+                let _ = sp.hide();
+                // keyboard focus moves from the loading window to the workbook
+                use slint::winit_030::WinitWindowAccessor;
+                let _ = ui.window().with_winit_window(|w| w.focus_window());
+            }
+        });
+    }
+    slint::run_event_loop()?;
+    ui.hide()
+}
+
+/// Puts the workbook opened at start-up into the window.
+fn finish_startup(app: &Rc<RefCell<App>>, p: &std::path::Path, h: std::thread::JoinHandle<app::jobs::JobResult>) {
+    tabula::progress::done();
+    let r = match h.join() {
+        Ok(app::jobs::JobResult::Opened(r)) => r,
+        _ => Err("Tabula ran into a problem reading this file.".into()),
+    };
+    app.borrow_mut().finish_open(p, r);
+}
+
+/// Places a window in the middle of the screen it's on.
+fn centre_on_screen(w: &impl ComponentHandle) {
+    use slint::winit_030::WinitWindowAccessor;
+    let _ = w.window().with_winit_window(|ww| {
+        let size = ww.outer_size();
+        if let Some(m) = ww.current_monitor().or_else(|| ww.primary_monitor()) {
+            let ms = m.size();
+            let mp = m.position();
+            let x = mp.x + (ms.width as i32 - size.width as i32) / 2;
+            let y = mp.y + (ms.height as i32 - size.height as i32) / 2;
+            ww.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
+        }
+    });
 }

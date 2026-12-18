@@ -77,11 +77,50 @@ fn axis(ax: &mut xw::ChartAxis, f: &AxisFmt, numeric: bool) {
     }
 }
 
+/// Where each saved chart went: rust_xlsxwriter numbers chart parts sheet by sheet, and
+/// within a sheet in order of position.
+#[derive(Default)]
+pub struct ChartPlan {
+    /// (sheet, position key, chart index on the sheet), in the order the charts were written
+    pub written: Vec<(usize, (u32, u16, u32, u32), usize)>,
+}
+
+impl ChartPlan {
+    /// Chart part name -> (sheet, chart index).
+    fn parts(&self, nsheets: usize) -> Vec<(String, usize, usize)> {
+        let mut out = Vec::new();
+        let mut id = 1;
+        for si in 0..nsheets {
+            let mut on: Vec<&(usize, (u32, u16, u32, u32), usize)> = self.written.iter().filter(|w| w.0 == si).collect();
+            on.sort_by_key(|w| w.1);
+            // two charts at exactly the same spot: rust_xlsxwriter keeps the last one
+            on.dedup_by_key(|w| w.1);
+            for w in on {
+                out.push((format!("xl/charts/chart{}.xml", id), si, w.2));
+                id += 1;
+            }
+        }
+        out
+    }
+}
+
 /// Add a sheet's charts to a rust_xlsxwriter worksheet.
-pub fn write_charts(ws: &mut xw::Worksheet, sh: &Sheet, wb: &Workbook) -> Vec<String> {
+pub fn write_charts(ws: &mut xw::Worksheet, sh: &Sheet, wb: &Workbook, si_sheet: usize, plan: &mut ChartPlan) -> Vec<String> {
     let mut warnings = vec![];
     for (ci, ch) in sh.charts.iter().enumerate() {
         let mut c = xw::Chart::new(xw_type(ch));
+        if ch.show_hidden {
+            c.show_hidden_data();
+        }
+        match ch.blanks {
+            crate::chart::Blanks::Gap => {}
+            crate::chart::Blanks::Zero => {
+                c.show_empty_cells_as(xw::ChartEmptyCells::Zero);
+            }
+            crate::chart::Blanks::Span => {
+                c.show_empty_cells_as(xw::ChartEmptyCells::Connected);
+            }
+        }
         let line_kind = matches!(ch.kind, ChartKind::Line | ChartKind::Scatter);
         for (si, s) in ch.series.iter().enumerate() {
             let Some(vals) = &s.vals else { continue };
@@ -112,6 +151,9 @@ pub fn write_charts(ws: &mut xw::Worksheet, sh: &Sheet, wb: &Workbook) -> Vec<St
                     ln.set_hidden(true);
                 }
                 ser.set_format(xw::ChartFormat::new().set_line(&ln));
+                if s.fmt.smooth == Some(true) {
+                    ser.set_smooth(true);
+                }
                 if ch.kind == ChartKind::Scatter || s.fmt.markers.unwrap_or(ch.markers) {
                     ser.set_marker(xw::ChartMarker::new().set_type(xw::ChartMarkerType::Circle).set_size(5).set_format(xw::ChartFormat::new().set_solid_fill(xw::ChartSolidFill::new().set_color(mc)).set_line(xw::ChartLine::new().set_color(lc))));
                 } else {
@@ -147,6 +189,11 @@ pub fn write_charts(ws: &mut xw::Worksheet, sh: &Sheet, wb: &Workbook) -> Vec<St
                 }
                 ser.set_data_label(&dl);
             }
+        }
+        // a chart kept from Excel whose data Tabula can't read still needs one series here
+        // (the original replaces this placeholder when the file is finished)
+        if ch.origin.0.is_some() && !ch.series.iter().any(|s| s.vals.is_some()) {
+            c.add_series().set_values((sh.name.as_str(), 0, 0, 0, 0));
         }
         if ch.show_title && ch.auto_title {
             // Excel's automatic title shows the series name; only the font is stored
@@ -223,8 +270,9 @@ pub fn write_charts(ws: &mut xw::Worksheet, sh: &Sheet, wb: &Workbook) -> Vec<St
         }
         c.set_width(ch.w.round().max(50.0) as u32);
         c.set_height(ch.h.round().max(50.0) as u32);
-        if let Err(e) = ws.insert_chart_with_offset(ch.row, ch.col as u16, &c, ch.dx.max(0.0) as u32, ch.dy.max(0.0) as u32) {
-            warnings.push(format!("Chart {} on '{}' could not be saved: {}", ci + 1, sh.name, e));
+        match ws.insert_chart_with_offset(ch.row, ch.col as u16, &c, ch.dx.max(0.0) as u32, ch.dy.max(0.0) as u32) {
+            Ok(_) => plan.written.push((si_sheet, (ch.row, ch.col as u16, ch.dx.max(0.0) as u32, ch.dy.max(0.0) as u32), ci)),
+            Err(e) => warnings.push(format!("Chart {} on '{}' could not be saved: {}", ci + 1, sh.name, e)),
         }
     }
     warnings
@@ -427,6 +475,9 @@ fn axis_fmt(ax: &str) -> AxisFmt {
 }
 
 fn parse_chart(xml: &str) -> Option<Chart> {
+    // error bars and trendlines have their own <c:val>, not the series values
+    let cleaned = regex::Regex::new(r"(?s)<c:(errBars|trendline)>.*?</c:(?:errBars|trendline)>").unwrap().replace_all(xml, "");
+    let xml: &str = &cleaned;
     let plot = between(xml, "<c:plotArea>", "</c:plotArea>").or_else(|| between(xml, "<c:plotArea ", "</c:plotArea>"))?;
     let kinds = [
         ("c:barChart", ChartKind::Column),
@@ -440,6 +491,12 @@ fn parse_chart(xml: &str) -> Option<Chart> {
         ("c:areaChart", ChartKind::Area),
         ("c:area3DChart", ChartKind::Area),
         ("c:scatterChart", ChartKind::Scatter),
+        // kept exactly as they were when saved; Tabula draws the nearest type it has
+        ("c:stockChart", ChartKind::Line),
+        ("c:radarChart", ChartKind::Line),
+        ("c:bubbleChart", ChartKind::Scatter),
+        ("c:surfaceChart", ChartKind::Area),
+        ("c:surface3DChart", ChartKind::Area),
     ];
     // first chart type in the plot area (combo charts keep the first type)
     let (tag, mut kind, body) = kinds.iter().filter_map(|(t, k)| plot.find(&format!("<{}", t)).map(|p| (p, *t, *k))).min_by_key(|x| x.0).and_then(|(_, t, k)| elements(plot, t).into_iter().next().map(|b| (t, k, b)))?;
@@ -504,6 +561,10 @@ fn parse_chart(xml: &str) -> Option<Chart> {
             if let Some(tx) = elements(dl, "c:txPr").into_iter().next() {
                 ch.labels_fmt = text_fmt(tx);
             }
+        }
+        let mut fmt = fmt;
+        if matches!(kind, ChartKind::Line | ChartKind::Scatter) {
+            fmt.smooth = Some(val_of(ser, "c:smooth").map(|v| v == "1" || v == "true").unwrap_or(false));
         }
         ch.series.push(Series { name_ref, name_text, cats, vals, fmt });
     }
@@ -592,6 +653,15 @@ fn parse_chart(xml: &str) -> Option<Chart> {
             ch.legend_fmt = text_fmt(tx);
         }
     }
+    // Excel's "Show data in hidden rows and columns"
+    // Excel leaves <c:plotVisOnly> out altogether when hidden data is shown
+    ch.show_hidden = !(xml.contains("<c:plotVisOnly val=\"1\"") || xml.contains("<c:plotVisOnly val=\"true\"") || xml.contains("<c:plotVisOnly/>"));
+    // "Show empty cells as": gap (default), zero or span (connect with a line)
+    ch.blanks = match regex::Regex::new(r#"<c:dispBlanksAs val="(\w+)""#).unwrap().captures(xml).map(|c| c[1].to_string()).as_deref() {
+        Some("zero") => crate::chart::Blanks::Zero,
+        Some("span") => crate::chart::Blanks::Span,
+        _ => crate::chart::Blanks::Gap,
+    };
     // chart area: the chart space's own shape properties
     let space = strip(xml, &["c:chart", "c:txPr", "c:printSettings"]);
     if let Some(sp) = elements(&space, "c:spPr").into_iter().next() {
@@ -636,8 +706,24 @@ pub fn read_charts(path: &Path, wb: &mut Workbook) {
     let wb_rels = rels_of(&mut z, "xl/workbook.xml");
     let re = regex::Regex::new(r"<(?:\w+:)?sheet\s[^>]*>").unwrap();
     let sheets: Vec<(String, String)> = re.find_iter(&wbxml).filter_map(|m| Some((attr(m.as_str(), "name")?, attr(m.as_str(), "id")?))).collect();
-    for (name, rid) in sheets {
-        let Some((sheet_part, _)) = wb_rels.get(&rid).cloned() else { continue };
+    let ctypes = read_part(&mut z, "[Content_Types].xml").unwrap_or_default();
+    for (pos, (name, rid)) in sheets.iter().cloned().enumerate() {
+        let Some((sheet_part, sheet_type)) = wb_rels.get(&rid).cloned() else { continue };
+        // a chart sheet becomes a sheet holding just its chart, in the same place among the tabs
+        if sheet_type.ends_with("/chartsheet") {
+            if let Some(i) = wb.sheet_index(&name) {
+                wb.sheets[i].chartsheet = true;
+            }
+        }
+        if sheet_type.ends_with("/chartsheet") && wb.sheet_index(&name).is_none() {
+            let at = sheets[..pos].iter().filter(|(n, _)| wb.sheet_index(n).is_some()).count();
+            let mut sh = crate::workbook::Sheet::new(&name);
+            sh.chartsheet = true;
+            wb.sheets.insert(at.min(wb.sheets.len()), sh);
+            if wb.active >= at && wb.sheets.len() > 1 {
+                wb.active += 1;
+            }
+        }
         let srels = rels_of(&mut z, &sheet_part);
         for (dpart, ty) in srels.values() {
             if !ty.ends_with("/drawing") {
@@ -646,6 +732,30 @@ pub fn read_charts(path: &Path, wb: &mut Workbook) {
             let Some(dxml) = read_part(&mut z, dpart) else { continue };
             let drels = rels_of(&mut z, dpart);
             let mut anchors = vec![];
+            for body in elements(&dxml, "xdr:absoluteAnchor") {
+                if !body.contains("<c:chart") {
+                    continue;
+                }
+                let num = |re: &str| regex::Regex::new(re).unwrap().captures(body).map(|c| (c[1].parse::<f64>().unwrap_or(0.0) / EMU_PER_PX, c[2].parse::<f64>().unwrap_or(0.0) / EMU_PER_PX));
+                let pos = num(r#"<xdr:pos\s[^>]*x="(\d+)"[^>]*y="(\d+)""#).unwrap_or((0.0, 0.0));
+                let ext = num(r#"<xdr:ext\s[^>]*cx="(\d+)"[^>]*cy="(\d+)""#);
+                let rid = regex::Regex::new(r#"<c:chart\s[^>]*r:id="([^"]+)""#).unwrap().captures(body).map(|c| c[1].to_string());
+                if let (Some(rid), Some(si)) = (rid, wb.sheet_index(&name)) {
+                    // find the cell under the top-left corner
+                    let sh = &wb.sheets[si];
+                    let (mut c, mut x) = (0u32, pos.0);
+                    while x >= sh.col_width(c) as f64 && c < 16383 {
+                        x -= sh.col_width(c) as f64;
+                        c += 1;
+                    }
+                    let (mut r, mut y) = (0u32, pos.1);
+                    while y >= sh.row_height(r) as f64 && r < 1_048_575 {
+                        y -= sh.row_height(r) as f64;
+                        r += 1;
+                    }
+                    anchors.push((Anchor { from: (c, r, x, y), to: None, ext: ext.or(Some((720.0, 450.0))) }, rid));
+                }
+            }
             for tag in ["xdr:twoCellAnchor", "xdr:oneCellAnchor"] {
                 for body in elements(&dxml, tag) {
                     if !body.contains("<c:chart") {
@@ -694,6 +804,15 @@ pub fn read_charts(path: &Path, wb: &mut Workbook) {
                 }
                 // remember the source block when the series form one rectangle
                 ch.source = infer_source(&ch);
+                // keep the original so an unchanged chart is saved back exactly as it was
+                let mut seen = std::collections::HashSet::new();
+                seen.insert(cpart.clone());
+                let rels = orig_rels(&mut z, &cpart);
+                let mut parts = Vec::new();
+                for r in &rels {
+                    capture_part(&mut z, &r.target, r.external, &ctypes, &mut seen, &mut parts);
+                }
+                ch.origin = crate::chart::Origin(Some(std::sync::Arc::new(crate::chart::ChartOrigin { xml: cxml.clone(), rels, parts, snapshot: Box::new(ch.normalized()) })));
                 wb.sheets[si].charts.push(ch);
             }
         }
@@ -733,4 +852,304 @@ pub fn read_custom_property(path: &Path, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// Keeping charts from Excel as they were
+// ---------------------------------------------------------------------------
+
+use crate::chart::{OrigPart, OrigRel};
+
+fn orig_rels(z: &mut zip::ZipArchive<std::fs::File>, part: &str) -> Vec<OrigRel> {
+    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
+    let rels_name = if dir.is_empty() { format!("_rels/{}.rels", file) } else { format!("{}/_rels/{}.rels", dir, file) };
+    let Some(xml) = read_part(z, &rels_name) else { return vec![] };
+    let re = regex::Regex::new(r"<(?:\w+:)?Relationship\s[^>]*>").unwrap();
+    re.find_iter(&xml)
+        .filter_map(|m| {
+            let t = m.as_str();
+            let id = attr(t, "Id")?;
+            let target = attr(t, "Target")?;
+            let external = attr(t, "TargetMode").map(|m| m == "External").unwrap_or(false);
+            Some(OrigRel { id, ty: attr(t, "Type").unwrap_or_default(), target: if external { target } else { resolve_target(part, &target) }, external })
+        })
+        .collect()
+}
+
+fn content_type_of(ctypes: &str, part: &str) -> String {
+    let ov = regex::Regex::new(&format!(r#"<Override\s[^>]*PartName="/{}"[^>]*>"#, regex::escape(part))).unwrap();
+    if let Some(m) = ov.find(ctypes) {
+        if let Some(t) = attr(m.as_str(), "ContentType") {
+            return t;
+        }
+    }
+    let ext = part.rsplit('.').next().unwrap_or("").to_lowercase();
+    let de = regex::Regex::new(r#"<Default\s[^>]*>"#).unwrap();
+    for m in de.find_iter(ctypes) {
+        if attr(m.as_str(), "Extension").map(|e| e.to_lowercase() == ext).unwrap_or(false) {
+            if let Some(t) = attr(m.as_str(), "ContentType") {
+                return t;
+            }
+        }
+    }
+    "application/octet-stream".into()
+}
+
+/// Copy a part and everything it links to.
+fn capture_part(z: &mut zip::ZipArchive<std::fs::File>, name: &str, external: bool, ctypes: &str, seen: &mut std::collections::HashSet<String>, out: &mut Vec<OrigPart>) {
+    if external || !seen.insert(name.to_string()) {
+        return;
+    }
+    let data = {
+        let Ok(mut e) = z.by_name(name) else { return };
+        let mut v = Vec::new();
+        if e.read_to_end(&mut v).is_err() {
+            return;
+        }
+        v
+    };
+    let rels = orig_rels(z, name);
+    out.push(OrigPart { name: name.to_string(), data, content_type: content_type_of(ctypes, name), rels: rels.clone() });
+    for r in &rels {
+        capture_part(z, &r.target, r.external, ctypes, seen, out);
+    }
+}
+
+fn esc_xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The cells of a chart reference such as `Sheet1!$A$1:$A$5` or `('My data'!$A$1,'My data'!$A$3)`.
+fn ref_cells(wb: &Workbook, f: &str) -> Option<Vec<(usize, u32, u32)>> {
+    let f = f.trim().trim_start_matches('(').trim_end_matches(')');
+    let mut out = Vec::new();
+    for part in f.split(',') {
+        let (sheet, addr) = part.trim().rsplit_once('!')?;
+        let sheet = sheet.trim_matches('\'').replace("''", "'");
+        let si = wb.sheet_index(&sheet)?;
+        let rg = crate::address::parse_range(&addr.replace('$', ""))?;
+        if rg.rows() as u64 * rg.cols() as u64 > 1_000_000 {
+            return None;
+        }
+        for r in rg.r1..=rg.r2 {
+            for c in rg.c1..=rg.c2 {
+                out.push((si, r, c));
+            }
+        }
+    }
+    Some(out)
+}
+
+fn num_text(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{}", n) }
+}
+
+/// Bring every cached value in chart XML up to date with the workbook, adding caches where
+/// they're missing. Excel shows these caches when it opens a file, so without them series
+/// names and values can show up blank.
+pub fn refresh_caches(xml: &str, wb: &Workbook) -> String {
+    let re = regex::Regex::new(r"(?s)<c:(numRef|strRef)>(.*?)</c:(?:numRef|strRef)>").unwrap();
+    re.replace_all(xml, |c: &regex::Captures| {
+        let kind = &c[1];
+        let inner = &c[2];
+        let Some(f) = between(inner, "<c:f>", "</c:f>").map(unxml) else { return c[0].to_string() };
+        let Some(cells) = ref_cells(wb, &f) else { return c[0].to_string() };
+        let mut body = String::new();
+        if kind == "numRef" {
+            let code = between(inner, "<c:formatCode>", "</c:formatCode>").map(|s| s.to_string()).unwrap_or_else(|| {
+                cells.iter().find_map(|(s, r, cc)| wb.sheets[*s].get(*r, *cc).map(|_| wb.style(wb.sheets[*s].style_id(*r, *cc)).num_fmt.clone())).filter(|f| !f.is_empty()).map(|f| esc_xml(&f)).unwrap_or_else(|| "General".into())
+            });
+            body.push_str(&format!("<c:numCache><c:formatCode>{}</c:formatCode><c:ptCount val=\"{}\"/>", code, cells.len()));
+            for (i, (s, r, cc)) in cells.iter().enumerate() {
+                // as Excel: text in a numeric series is cached as 0, TRUE/FALSE as 1/0
+                let v = match wb.sheets[*s].value_ref(*r, *cc) {
+                    Some(crate::value::Value::Number(n)) => Some(*n),
+                    Some(crate::value::Value::Text(t)) if !t.is_empty() => Some(0.0),
+                    Some(crate::value::Value::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
+                    _ => None,
+                };
+                if let Some(n) = v {
+                    body.push_str(&format!("<c:pt idx=\"{}\"><c:v>{}</c:v></c:pt>", i, num_text(n)));
+                }
+            }
+            body.push_str("</c:numCache>");
+        } else {
+            body.push_str(&format!("<c:strCache><c:ptCount val=\"{}\"/>", cells.len()));
+            for (i, (s, r, cc)) in cells.iter().enumerate() {
+                let t = wb.display(*s, *r, *cc).text;
+                if !t.is_empty() {
+                    body.push_str(&format!("<c:pt idx=\"{}\"><c:v>{}</c:v></c:pt>", i, esc_xml(&t)));
+                }
+            }
+            body.push_str("</c:strCache>");
+        }
+        // keep anything after the cache (extension lists)
+        let tail = inner.find("</c:numCache>").map(|i| &inner[i + 13..]).or_else(|| inner.find("</c:strCache>").map(|i| &inner[i + 13..])).unwrap_or("");
+        format!("<c:{k}><c:f>{}</c:f>{}{}</c:{k}>", esc_xml(&f), body, tail, k = kind)
+    })
+    .into_owned()
+}
+
+/// Line and scatter series need an explicit "not smoothed", or Excel draws them smoothed.
+fn add_smooth_off(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len() + 64);
+    let mut rest = xml;
+    while let Some(i) = rest.find("<c:ser>") {
+        let Some(j) = rest[i..].find("</c:ser>") else { break };
+        let ser = &rest[i..i + j];
+        out.push_str(&rest[..i]);
+        // only series inside line and scatter charts
+        let before = &xml[..xml.len() - rest.len() + i];
+        let in_line = before.rfind("<c:lineChart>").max(before.rfind("<c:scatterChart>")) > before.rfind("</c:lineChart>").max(before.rfind("</c:scatterChart>")).max(before.rfind("<c:barChart>")).max(before.rfind("<c:areaChart>")).max(before.rfind("<c:pieChart>")).max(before.rfind("<c:doughnutChart>"));
+        if in_line && !ser.contains("<c:smooth") {
+            match ser.find("<c:extLst>") {
+                Some(k) => {
+                    out.push_str(&ser[..k]);
+                    out.push_str("<c:smooth val=\"0\"/>");
+                    out.push_str(&ser[k..]);
+                }
+                None => {
+                    out.push_str(ser);
+                    out.push_str("<c:smooth val=\"0\"/>");
+                }
+            }
+        } else {
+            out.push_str(ser);
+        }
+        rest = &rest[i + j..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Point an original chart's series at the chart's current data (it may have moved with
+/// inserted rows or a renamed sheet).
+fn patch_refs(xml: &str, ch: &Chart) -> String {
+    let fmt_ref = |r: &DataRef| format!("{}!{}", crate::chart::quote_sheet(&r.sheet), Range::new(r.range.r1, r.range.c1, r.range.r2, r.range.c2).to_a1_abs());
+    let plot_start = xml.find("<c:plotArea").unwrap_or(0);
+    let mut out = String::from(&xml[..plot_start]);
+    let mut rest = &xml[plot_start..];
+    let mut i = 0;
+    let scatter = ch.kind == ChartKind::Scatter;
+    while let Some(a) = rest.find("<c:ser>") {
+        let Some(b) = rest[a..].find("</c:ser>") else { break };
+        out.push_str(&rest[..a]);
+        let mut ser = rest[a..a + b].to_string();
+        if let Some(s) = ch.series.get(i) {
+            let set = |ser: &mut String, tag: &str, r: &Option<DataRef>| {
+                let Some(r) = r else { return };
+                let (open, close) = (format!("<{}>", tag), format!("</{}>", tag));
+                if let (Some(x), Some(y)) = (ser.find(&open), ser.find(&close)) {
+                    let block = &ser[x..y];
+                    if let (Some(f1), Some(f2)) = (block.find("<c:f>"), block.find("</c:f>")) {
+                        let nb = format!("{}<c:f>{}</c:f>{}", &block[..f1], esc_xml(&fmt_ref(r)), &block[f2 + 6..]);
+                        ser.replace_range(x..y, &nb);
+                    }
+                }
+            };
+            set(&mut ser, "c:tx", &s.name_ref);
+            set(&mut ser, if scatter { "c:xVal" } else { "c:cat" }, &s.cats);
+            set(&mut ser, if scatter { "c:yVal" } else { "c:val" }, &s.vals);
+        }
+        i += 1;
+        out.push_str(&ser);
+        rest = &rest[a + b..];
+        // only the first chart group belongs to Tabula's model
+        if let (Some(n), Some(e)) = (rest.find("<c:ser>"), rest.find("Chart>")) {
+            if e < n && i >= ch.series.len() {
+                out.push_str(rest);
+                return out;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// After saving: put back charts from Excel that weren't changed in Tabula, and refresh the
+/// cached data in every chart.
+pub fn post_charts(path: &Path, wb: &Workbook, plan: &ChartPlan) -> Result<(), String> {
+    if plan.written.is_empty() {
+        return Ok(());
+    }
+    let parts = plan.parts(wb.sheets.len());
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).map_err(|e| e.to_string())?;
+        let mut v = Vec::new();
+        e.read_to_end(&mut v).map_err(|e| e.to_string())?;
+        files.push((e.name().to_string(), v));
+    }
+    let get = |files: &Vec<(String, Vec<u8>)>, n: &str| files.iter().position(|f| f.0 == n);
+    let mut overrides: Vec<(String, String)> = Vec::new();
+    let mut counter = 0;
+    for (part, si, ci) in parts {
+        let Some(ch) = wb.sheets.get(si).and_then(|s| s.charts.get(ci)) else { continue };
+        let Some(pi) = get(&files, &part) else { continue };
+        let xml = match (&ch.origin.0, ch.unchanged_since_import()) {
+            (Some(o), true) => {
+                // the original chart, its references brought up to date
+                let mut map: HashMap<String, String> = HashMap::new();
+                for p in &o.parts {
+                    counter += 1;
+                    let (dir, file) = p.name.rsplit_once('/').unwrap_or(("xl", &p.name));
+                    map.insert(p.name.clone(), format!("{}/tabula{}_{}", dir, counter, file));
+                }
+                let rels_xml = |rels: &[OrigRel]| -> String {
+                    let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+                    for r in rels {
+                        if r.external {
+                            x.push_str(&format!("<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\" TargetMode=\"External\"/>", esc_xml(&r.id), esc_xml(&r.ty), esc_xml(&r.target)));
+                        } else if let Some(n) = map.get(&r.target) {
+                            x.push_str(&format!("<Relationship Id=\"{}\" Type=\"{}\" Target=\"/{}\"/>", esc_xml(&r.id), esc_xml(&r.ty), esc_xml(n)));
+                        }
+                    }
+                    x.push_str("</Relationships>");
+                    x
+                };
+                for p in &o.parts {
+                    let n = map[&p.name].clone();
+                    files.push((n.clone(), p.data.clone()));
+                    overrides.push((n.clone(), p.content_type.clone()));
+                    if !p.rels.is_empty() {
+                        let (dir, file) = n.rsplit_once('/').unwrap();
+                        files.push((format!("{}/_rels/{}.rels", dir, file), rels_xml(&p.rels).into_bytes()));
+                    }
+                }
+                let (dir, file) = part.rsplit_once('/').unwrap();
+                let rn = format!("{}/_rels/{}.rels", dir, file);
+                if let Some(ri) = get(&files, &rn) {
+                    files.remove(ri);
+                }
+                if !o.rels.is_empty() {
+                    files.push((rn, rels_xml(&o.rels).into_bytes()));
+                }
+                patch_refs(&o.xml, ch)
+            }
+            _ => add_smooth_off(&String::from_utf8_lossy(&files[pi].1)),
+        };
+        files[pi].1 = refresh_caches(&xml, wb).into_bytes();
+    }
+    if !overrides.is_empty() {
+        if let Some(ci) = get(&files, "[Content_Types].xml") {
+            let mut ct = String::from_utf8_lossy(&files[ci].1).to_string();
+            let add: String = overrides.iter().map(|(n, t)| format!("<Override PartName=\"/{}\" ContentType=\"{}\"/>", esc_xml(n), esc_xml(t))).collect();
+            ct = ct.replacen("</Types>", &format!("{}</Types>", add), 1);
+            files[ci].1 = ct.into_bytes();
+        }
+    }
+    let tmp = path.with_extension("tabula-tmp");
+    {
+        let out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut zw = zip::ZipWriter::new(out);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (n, d) in &files {
+            zw.start_file(n.as_str(), opts).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut zw, d).map_err(|e| e.to_string())?;
+        }
+        zw.finish().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
