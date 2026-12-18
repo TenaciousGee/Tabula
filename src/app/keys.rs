@@ -771,7 +771,18 @@ impl App {
                 tabula::ops::fill_input(&mut self.wb, e.sheet, sel, &text, (e.r, e.c));
             }
         } else {
+            let unformatted = self.wb.sheets[e.sheet].style_id(e.r, e.c) == 0;
             self.wb.set_input(e.sheet, e.r, e.c, &text);
+            // Options > Editing: a cell with no formatting of its own takes the formatting of the
+            // cell above
+            if unformatted && e.r > 0 && self.settings.format_above > 0 && !text.is_empty() {
+                let above = self.wb.sheets[e.sheet].style_id(e.r - 1, e.c);
+                if above != 0 {
+                    let a = self.wb.style(above).clone();
+                    let kind = self.settings.format_above;
+                    tabula::ops::modify_style(&mut self.wb, e.sheet, Range::cell(e.r, e.c), |s| copy_style_parts(s, &a, kind));
+                }
+            }
             // Excel turns on wrap when the text contains a line break
             if text.contains('\n') {
                 tabula::ops::modify_style(&mut self.wb, e.sheet, Range::cell(e.r, e.c), |s| s.wrap = true);
@@ -1715,4 +1726,39 @@ pub fn fill_target(src: Range, r: u32, c: u32) -> Range {
 /// "Width: 48.00 pt (64 px)" or "Height: 15.00 pt (20 px)" beside the pointer while resizing.
 pub fn resize_label(is_col: bool, px: f32) -> String {
     format!("{}: {:.2} pt ({} px)", if is_col { "Width" } else { "Height" }, px * 0.75, px.round() as i64)
+}
+
+/// Copies part of `from` onto `s`: 1 all, 2 font, 3 borders and shading, 4 font, borders and
+/// shading, 5 number format. A number format the entry itself gave (a date, a percentage) stays.
+pub fn copy_style_parts(s: &mut tabula::workbook::Style, from: &tabula::workbook::Style, kind: u8) {
+    let font = matches!(kind, 1 | 2 | 4);
+    let borders = matches!(kind, 1 | 3 | 4);
+    let number = matches!(kind, 1 | 5);
+    if font {
+        s.font_name = from.font_name.clone();
+        s.font_size = from.font_size;
+        s.bold = from.bold;
+        s.italic = from.italic;
+        s.underline = from.underline;
+        s.strike = from.strike;
+        s.script = from.script;
+        s.font_color = from.font_color;
+    }
+    if borders {
+        s.fill = from.fill;
+        s.left = from.left.clone();
+        s.right = from.right.clone();
+        s.top = from.top.clone();
+        s.bottom = from.bottom.clone();
+    }
+    if number && s.num_fmt == "General" {
+        s.num_fmt = from.num_fmt.clone();
+    }
+    if kind == 1 {
+        s.h_align = from.h_align;
+        s.v_align = from.v_align;
+        s.wrap = from.wrap;
+        s.indent = from.indent;
+        s.rotation = from.rotation;
+    }
 }

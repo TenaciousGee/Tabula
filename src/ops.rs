@@ -260,22 +260,37 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
 
 /// Paste plain text (from another application): tab-separated rows.
 pub fn paste_text(wb: &mut Workbook, sheet: usize, r0: u32, c0: u32, text: &str) -> Range {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    let text = text.strip_suffix('\r').unwrap_or(text);
+    let grid: Vec<Vec<crate::htmlclip::PastedCell>> =
+        crate::htmlclip::parse_tsv(text).into_iter().map(|r| r.into_iter().map(|t| crate::htmlclip::PastedCell { text: t, ..Default::default() }).collect()).collect();
+    paste_grid(wb, sheet, r0, c0, &grid)
+}
+
+/// Puts a grid of pasted cells (from text or an HTML table) on the sheet, reading numbers,
+/// dates and formulas as typing them would. Bold and italic carry over, and a cell with a line
+/// break wraps.
+pub fn paste_grid(wb: &mut Workbook, sheet: usize, r0: u32, c0: u32, grid: &[Vec<crate::htmlclip::PastedCell>]) -> Range {
     let mut max_c = 0;
-    let mut n_rows = 0;
-    for (i, line) in text.split('\n').enumerate() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        for (j, field) in line.split('\t').enumerate() {
+    for (i, row) in grid.iter().enumerate() {
+        for (j, cell) in row.iter().enumerate() {
             let (r, c) = (r0 + i as u32, c0 + j as u32);
-            if r < MAX_ROWS && c < MAX_COLS {
-                wb.set_input(sheet, r, c, field.trim_end());
+            if r >= MAX_ROWS || c >= MAX_COLS {
+                continue;
+            }
+            let t = cell.text.trim_end_matches([' ', '\r']);
+            wb.set_input(sheet, r, c, t);
+            if cell.bold || cell.italic || t.contains('\n') {
+                let (b, it, w) = (cell.bold, cell.italic, t.contains('\n'));
+                modify_style(wb, sheet, Range::cell(r, c), |s| {
+                    s.bold |= b;
+                    s.italic |= it;
+                    s.wrap |= w;
+                });
             }
             max_c = max_c.max(j as u32);
         }
-        n_rows = i as u32 + 1;
     }
-    Range::new(r0, c0, r0 + n_rows.max(1) - 1, c0 + max_c)
+    let n_rows = grid.len().max(1) as u32;
+    Range::new(r0, c0, (r0 + n_rows - 1).min(MAX_ROWS - 1), (c0 + max_c).min(MAX_COLS - 1))
 }
 
 // ---------------------------------------------------------------------------

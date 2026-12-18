@@ -1,4 +1,5 @@
 pub mod progress;
+pub mod htmlclip;
 pub mod address;
 pub mod cellstore;
 pub mod formula;

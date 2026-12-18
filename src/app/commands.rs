@@ -77,16 +77,21 @@ pub(crate) fn menu_icon(cmd: &str) -> &'static str {
 }
 
 pub(crate) fn mi(label: &str, cmd: &str) -> MenuEntryVM {
-    MenuEntryVM { label: label.into(), cmd: cmd.into(), separator: false, checked: false, shortcut: "".into(), icon: menu_icon(cmd).into() }
+    MenuEntryVM { label: label.into(), cmd: cmd.into(), separator: false, checked: false, shortcut: "".into(), icon: menu_icon(cmd).into(), ..Default::default() }
 }
 pub(crate) fn mk(label: &str, cmd: &str, sc: &str) -> MenuEntryVM {
-    MenuEntryVM { label: label.into(), cmd: cmd.into(), separator: false, checked: false, shortcut: sc.into(), icon: menu_icon(cmd).into() }
+    MenuEntryVM { label: label.into(), cmd: cmd.into(), separator: false, checked: false, shortcut: sc.into(), icon: menu_icon(cmd).into(), ..Default::default() }
+}
+/// A menu entry shown greyed out (and not clickable) when `disabled`.
+pub(crate) fn off(mut e: MenuEntryVM, disabled: bool) -> MenuEntryVM {
+    e.disabled = disabled;
+    e
 }
 pub(crate) fn sep() -> MenuEntryVM {
-    MenuEntryVM { label: "".into(), cmd: "".into(), separator: true, checked: false, shortcut: "".into(), icon: "".into() }
+    MenuEntryVM { label: "".into(), cmd: "".into(), separator: true, checked: false, shortcut: "".into(), icon: "".into(), ..Default::default() }
 }
 pub(crate) fn chk(label: &str, cmd: &str, on: bool) -> MenuEntryVM {
-    MenuEntryVM { label: label.into(), cmd: cmd.into(), separator: false, checked: on, shortcut: "".into(), icon: menu_icon(cmd).into() }
+    MenuEntryVM { label: label.into(), cmd: cmd.into(), separator: false, checked: on, shortcut: "".into(), icon: menu_icon(cmd).into(), ..Default::default() }
 }
 
 const FN_FINANCIAL: &[&str] = &["FV", "IPMT", "IRR", "NPER", "NPV", "PMT", "PPMT", "PV", "RATE", "SLN", "XIRR", "XNPV"];
@@ -112,6 +117,9 @@ const FN_MORE: &[&str] = &[
 
 impl App {
     pub fn open_menu(&mut self, kind: &str, x: f32, y: f32) {
+        // Insert and Paste needs something copied, here or in another program
+        let can_insert_paste = matches!(kind, "context-row" | "context-col")
+            && (self.clip.is_some() || self.read_system_clipboard().0.map(|t| !t.trim().is_empty()).unwrap_or(false));
         let sh = self.wb.sheet();
         let st_now = self.wb.style(sh.style_id(sh.cursor.0, sh.cursor.1)).clone();
         let items: Vec<MenuEntryVM> = match kind {
@@ -225,7 +233,7 @@ impl App {
                 mi("Sort Z to A", "sort-za"),
                 mi("Custom Sort…", "sort-dialog"),
                 sep(),
-                MenuEntryVM { label: "Filter".into(), cmd: "filter".into(), separator: false, checked: sh.autofilter.is_some(), shortcut: "Ctrl+Shift+L".into(), icon: "filter".into() },
+                MenuEntryVM { label: "Filter".into(), cmd: "filter".into(), separator: false, checked: sh.autofilter.is_some(), shortcut: "Ctrl+Shift+L".into(), icon: "filter".into(), ..Default::default() },
                 mi("Clear", "filter-clear"),
                 mi("Reapply", "filter-reapply"),
             ],
@@ -241,10 +249,10 @@ impl App {
                 let mut v = vec![mk("Cut", "cut", "Ctrl+X"), mk("Copy", "copy", "Ctrl+C"), MenuEntryVM { label: "Paste Options:".into(), cmd: "@paste-row".into(), ..Default::default() }, mk("Paste Special…", "paste-special", "Ctrl+Alt+V"), sep(), mi("Convert to Text", "convert-text"), sep()];
                 match kind {
                     "context-col" => {
-                        v.extend([mi("Insert", "insert-cols"), mi("Delete", "delete-cols"), mi("Clear Contents", "clear-contents"), sep(), mi("Format Cells…", "format-cells"), mi("Column Width…", "col-width"), mi("Hide", "hide-cols"), mi("Unhide", "unhide-cols"), sep(), mi("Group", "group")]);
+                        v.extend([mi("Insert", "insert-cols"), off(mi("Insert and Paste", "insert-paste-cols"), !can_insert_paste), mi("Delete", "delete-cols"), mi("Clear Contents", "clear-contents"), sep(), mi("Format Cells…", "format-cells"), mi("Column Width…", "col-width"), mi("Hide", "hide-cols"), mi("Unhide", "unhide-cols"), sep(), mi("Group", "group")]);
                     }
                     "context-row" => {
-                        v.extend([mi("Insert", "insert-rows"), mi("Delete", "delete-rows"), mi("Clear Contents", "clear-contents"), sep(), mi("Format Cells…", "format-cells"), mi("Row Height…", "row-height"), mi("Hide", "hide-rows"), mi("Unhide", "unhide-rows"), sep(), mi("Group", "group")]);
+                        v.extend([mi("Insert", "insert-rows"), off(mi("Insert and Paste", "insert-paste-rows"), !can_insert_paste), mi("Delete", "delete-rows"), mi("Clear Contents", "clear-contents"), sep(), mi("Format Cells…", "format-cells"), mi("Row Height…", "row-height"), mi("Hide", "hide-rows"), mi("Unhide", "unhide-rows"), sep(), mi("Group", "group")]);
                     }
                     _ => {
                         v.extend([
@@ -482,6 +490,69 @@ impl App {
         self.after_change();
     }
 
+    /// Insert and Paste (right-click a row or column heading): makes room for what was copied,
+    /// as many rows (or columns) as it has, at the clicked row (or column), and pastes it there.
+    fn insert_and_paste(&mut self, rows: bool) {
+        let si = self.wb.active;
+        let sel = self.sel();
+        let at = if rows { sel.r1 } else { sel.c1 };
+        let axis = if rows { Axis::Rows } else { Axis::Cols };
+        let (sys_text, sys_html) = self.read_system_clipboard();
+        let use_internal = match (&self.clip, &sys_text) {
+            (Some(c), Some(t)) => normalise(&c.text) == normalise(t),
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let out;
+        if use_internal {
+            let mut clip = self.clip.clone().unwrap();
+            let n = if rows { clip.range.rows() } else { clip.range.cols() };
+            self.checkpoint();
+            tabula::ops::insert_delete(&mut self.wb, si, axis, at, n as i64);
+            // the copied cells moved too if they were below (or right of) the new ones
+            if clip.src_sheet == si {
+                if rows && clip.range.r1 >= at {
+                    clip.range.r1 += n;
+                    clip.range.r2 += n;
+                } else if !rows && clip.range.c1 >= at {
+                    clip.range.c1 += n;
+                    clip.range.c2 += n;
+                }
+            }
+            let dest = if rows { Range::cell(at, clip.range.c1) } else { Range::cell(clip.range.r1, at) };
+            out = ops::paste(&mut self.wb, &clip, si, dest, PasteOpts::default());
+            if clip.cut {
+                self.clip = None;
+                self.marquee = false;
+            } else {
+                self.clip = Some(clip);
+            }
+        } else {
+            // from another program: as many rows (or columns) as the text or table has
+            let grid = match sys_html.as_deref().and_then(tabula::htmlclip::parse_html_table) {
+                Some(g) => g,
+                None => match sys_text.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(t) => tabula::htmlclip::parse_tsv(t).into_iter().map(|r| r.into_iter().map(|t| tabula::htmlclip::PastedCell { text: t, ..Default::default() }).collect()).collect(),
+                    None => {
+                        self.status = "Copy some cells first, then Insert and Paste them".into();
+                        return;
+                    }
+                },
+            };
+            let n = if rows { grid.len() } else { grid.iter().map(|r| r.len()).max().unwrap_or(1) } as u32;
+            self.checkpoint();
+            tabula::ops::insert_delete(&mut self.wb, si, axis, at, n.max(1) as i64);
+            out = if rows { ops::paste_grid(&mut self.wb, si, at, 0, &grid) } else { ops::paste_grid(&mut self.wb, si, 0, at, &grid) };
+        }
+        // the new rows (or columns) are selected
+        if rows {
+            self.set_selection((out.r1, 0), (out.r2, MAX_COLS - 1), (out.r1, out.c1));
+        } else {
+            self.set_selection((0, out.c1), (MAX_ROWS - 1, out.c2), (out.r1, out.c1));
+        }
+        self.after_change();
+    }
+
     /// Shift cells (Insert/Delete dialog options 0 and 1).
     pub fn shift_cells(&mut self, insert: bool, down: bool) {
         self.checkpoint();
@@ -531,7 +602,7 @@ impl App {
         let si = self.wb.active;
         let sel = self.sel();
         // external clipboard text takes precedence if it differs from our copy
-        let sys_text = self.sys_clip.as_mut().and_then(|c| c.get_text().ok());
+        let (sys_text, sys_html) = self.read_system_clipboard();
         let use_internal = match (&self.clip, &sys_text) {
             (Some(c), Some(t)) => normalise(&c.text) == normalise(t),
             (Some(_), None) => true,
@@ -547,16 +618,57 @@ impl App {
             }
             self.set_selection((out.r1, out.c1), (out.r2, out.c2), (out.r1, out.c1));
             self.after_change();
-        } else if let Some(t) = sys_text {
-            if t.is_empty() {
+        } else {
+            // from another program: a table (Word, LibreOffice, a web page) keeps its rows and
+            // columns; otherwise plain text, split at tabs and line breaks
+            let table = sys_html.as_deref().and_then(tabula::htmlclip::parse_html_table);
+            if table.is_none() && sys_text.as_deref().map(|t| t.is_empty()).unwrap_or(true) {
+                self.status = "There's nothing on the clipboard to paste".into();
                 return;
             }
             self.checkpoint();
             let (r, c) = (sel.r1, sel.c1);
-            let out = ops::paste_text(&mut self.wb, si, r, c, &t);
+            let out = match &table {
+                Some(grid) => ops::paste_grid(&mut self.wb, si, r, c, grid),
+                None => ops::paste_text(&mut self.wb, si, r, c, sys_text.as_deref().unwrap_or("")),
+            };
             self.set_selection((out.r1, out.c1), (out.r2, out.c2), (out.r1, out.c1));
+            // rows with a cell of several lines grow to show them, as Excel's do
+            let multi: Vec<u32> = match &table {
+                Some(grid) => grid.iter().enumerate().filter(|(_, r)| r.iter().any(|c| c.text.contains('\n'))).map(|(i, _)| out.r1 + i as u32).collect(),
+                None => tabula::htmlclip::parse_tsv(sys_text.as_deref().unwrap_or("")).iter().enumerate().filter(|(_, r)| r.iter().any(|c| c.contains('\n'))).map(|(i, _)| out.r1 + i as u32).collect(),
+            };
+            for r in multi {
+                self.autofit_row(r);
+            }
             self.after_change();
+            self.widen_for_numbers(out.r1, out.r2, out.c1, out.c2);
         }
+    }
+
+    /// What another program has put on the clipboard: (text, HTML). Uses the desktop's
+    /// clipboard directly (Wayland or X11), then wl-paste or xclip if that fails.
+    pub fn read_system_clipboard(&mut self) -> (Option<String>, Option<String>) {
+        if self.sys_clip.is_none() {
+            self.sys_clip = arboard::Clipboard::new().ok();
+        }
+        let mut text = self.sys_clip.as_mut().and_then(|c| c.get_text().ok());
+        let mut html = self.sys_clip.as_mut().and_then(|c| c.get().html().ok());
+        if text.is_none() && html.is_none() {
+            let run = |cmd: &str, args: &[&str]| -> Option<String> {
+                let out = std::process::Command::new(cmd).args(args).stderr(std::process::Stdio::null()).output().ok()?;
+                (out.status.success() && !out.stdout.is_empty()).then(|| String::from_utf8_lossy(&out.stdout).to_string())
+            };
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                text = run("wl-paste", &["--no-newline", "--type", "text/plain;charset=utf-8"]).or_else(|| run("wl-paste", &["--no-newline"]));
+                html = run("wl-paste", &["--no-newline", "--type", "text/html"]);
+            }
+            if text.is_none() {
+                text = run("xclip", &["-selection", "clipboard", "-o"]);
+                html = html.or_else(|| run("xclip", &["-selection", "clipboard", "-o", "-t", "text/html"]));
+            }
+        }
+        (text, html)
     }
 
     fn do_copy(&mut self, cut: bool) {
@@ -567,8 +679,32 @@ impl App {
         let si = self.wb.active;
         let sel = self.sel();
         let clip = ops::copy(&self.wb, si, sel, cut);
+        // text for anything, and an HTML table so the cells paste into word processors as a table
+        let html = {
+            let grid = tabula::htmlclip::parse_tsv(&clip.text);
+            let w = clip.range.cols() as usize;
+            let rows: Vec<Vec<(String, bool, bool)>> = grid
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    r.into_iter()
+                        .enumerate()
+                        .map(|(j, t)| {
+                            let st = clip.cells.get(i * w + j).and_then(|c| c.as_ref()).map(|c| self.wb.style(c.style));
+                            (t, st.map(|s| s.bold).unwrap_or(false), st.map(|s| s.italic).unwrap_or(false))
+                        })
+                        .collect()
+                })
+                .collect();
+            tabula::htmlclip::html_table(&rows)
+        };
+        if self.sys_clip.is_none() {
+            self.sys_clip = arboard::Clipboard::new().ok();
+        }
         if let Some(c) = self.sys_clip.as_mut() {
-            let _ = c.set_text(clip.text.clone());
+            if c.set().html(html, Some(clip.text.clone())).is_err() {
+                let _ = c.set_text(clip.text.clone());
+            }
         }
         self.clip = Some(clip);
         self.chart_clip = None;
@@ -737,6 +873,8 @@ impl App {
                 self.border_cmd(&w);
             }
             "insert-rows" => self.insert_delete_rows_cols(true, true),
+            "insert-paste-rows" => self.insert_and_paste(true),
+            "insert-paste-cols" => self.insert_and_paste(false),
             "insert-cols" => self.insert_delete_rows_cols(false, true),
             "delete-rows" => self.insert_delete_rows_cols(true, false),
             "delete-cols" => self.insert_delete_rows_cols(false, false),
@@ -904,12 +1042,19 @@ impl App {
                     self.autofit_row(r);
                 }
             }
+            "focus-grid" => self.focus_grid(),
             "rename-sheet" | "tab-rename" => {
+                // rename in place on the tab itself, as in Excel
                 let i = if cmd == "tab-rename" { self.tab_menu_index } else { si };
-                st.set_renaming_tab(i as i32 - self.tab_first as i32);
-                let name = self.wb.sheets[i].name.clone();
-                self.prompt(&format!("rename:{}", i), "Rename Sheet", "Sheet name:", &name);
-                st.set_renaming_tab(-1);
+                if i < self.wb.sheets.len() {
+                    self.last_active = None;
+                    if i != si {
+                        self.wb.active = i;
+                    }
+                    self.ensure_tab_visible();
+                    st.set_renaming_tab(-1);
+                    st.set_renaming_tab(i as i32);
+                }
             }
             "palette-tab" => {
                 if self.tab_menu_index >= self.wb.sheets.len() {
@@ -1010,9 +1155,20 @@ impl App {
                     self.set_dialog("sheets");
                 }
             }
+            c if c.starts_with("fbar-rows:") => {
+                // the formula bar's height, kept for next time
+                let n = c[10..].parse::<u8>().unwrap_or(1).clamp(1, 10);
+                if self.settings.fbar_rows != n {
+                    self.settings.fbar_rows = n;
+                    self.settings.save();
+                }
+                st.set_fbar_rows(n as i32);
+            }
             "toggle-fbar-size" => {
-                let h = st.get_fbar_h();
-                st.set_fbar_h(if h > 40.0 { 30.0 } else { 90.0 });
+                let n: u8 = if st.get_fbar_rows() > 1 { 1 } else { 3 };
+                st.set_fbar_rows(n as i32);
+                self.settings.fbar_rows = n;
+                self.settings.save();
             }
             "freeze-panes" => {
                 self.checkpoint();

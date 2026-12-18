@@ -37,6 +37,8 @@ fn main() -> Result<(), slint::PlatformError> {
         a.desktop = tabula_desktop();
         a.apply_theme();
         a.push_qat();
+        // the formula bar as tall as it was left
+        ui.global::<State>().set_fbar_rows(a.settings.fbar_rows.clamp(1, 10) as i32);
     }
     let theme_timer = slint::Timer::default();
     {

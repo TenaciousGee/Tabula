@@ -49,6 +49,12 @@ pub struct Settings {
     pub start_maximised: bool,
     /// The window when Tabula was last closed.
     pub window: Option<WindowGeom>,
+    /// When typing into a cell with no formatting of its own, copy this much of the formatting
+    /// of the cell above (0 off, 1 all, 2 font, 3 borders and shading, 4 font, borders and
+    /// shading, 5 number format).
+    pub format_above: u8,
+    /// Rows of text the formula bar shows (1 to 10).
+    pub fbar_rows: u8,
 }
 
 /// The main window's place on screen (physical pixels), kept between sessions.
@@ -63,7 +69,7 @@ pub struct WindowGeom {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: ThemeMode::System, accent: Some(ACCENTS[0].1), accent_title: true, gridlines: None, light_sheet_in_dark: false, qat: super::qat::QAT_DEFAULT.iter().map(|s| s.to_string()).collect(), start_maximised: false, window: None }
+        Settings { theme: ThemeMode::System, accent: Some(ACCENTS[0].1), accent_title: true, gridlines: None, light_sheet_in_dark: false, qat: super::qat::QAT_DEFAULT.iter().map(|s| s.to_string()).collect(), start_maximised: false, window: None, format_above: 0, fbar_rows: 1 }
     }
 }
 
@@ -95,6 +101,17 @@ impl Settings {
                 "gridlines" => s.gridlines = if v == "default" { None } else { hex(v) },
                 "sheet_in_dark" => s.light_sheet_in_dark = v == "light",
                 "startup" => s.start_maximised = v == "maximised",
+                "format_above" => {
+                    s.format_above = match v {
+                        "all" => 1,
+                        "font" => 2,
+                        "borders" => 3,
+                        "font-borders" => 4,
+                        "number" => 5,
+                        _ => 0,
+                    }
+                }
+                "formula_bar_rows" => s.fbar_rows = v.parse::<u8>().unwrap_or(1).clamp(1, 10),
                 "window" => {
                     let p: Vec<&str> = v.split(',').map(|x| x.trim()).collect();
                     if p.len() == 5 {
@@ -112,7 +129,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "# Tabula settings\ntheme={}\naccent={}\ntitle={}\ngridlines={}\nsheet_in_dark={}\nqat={}\nstartup={}\n{}",
+            "# Tabula settings\ntheme={}\naccent={}\ntitle={}\ngridlines={}\nsheet_in_dark={}\nqat={}\nstartup={}\nformat_above={}\nformula_bar_rows={}\n{}",
             match self.theme {
                 ThemeMode::System => "system",
                 ThemeMode::Light => "light",
@@ -124,6 +141,8 @@ impl Settings {
             if self.light_sheet_in_dark { "light" } else { "dark" },
             self.qat.join(","),
             if self.start_maximised { "maximised" } else { "last" },
+            ["off", "all", "font", "borders", "font-borders", "number"][self.format_above.min(5) as usize],
+            self.fbar_rows.clamp(1, 10),
             self.window.map(|g| format!("window={},{},{},{},{}\n", g.x, g.y, g.w, g.h, if g.maximised { "max" } else { "normal" })).unwrap_or_default()
         );
         let _ = std::fs::create_dir_all(super::config_dir());
@@ -415,6 +434,8 @@ impl App {
             .into(),
         );
         d.set_set_start_max(self.settings.start_maximised);
+        d.set_set_fmt_above(self.settings.format_above > 0);
+        d.set_set_fmt_above_kind(self.settings.format_above.max(1) as i32 - 1);
         self.settings_before = Some(self.settings.clone());
         self.set_dialog("settings");
     }
@@ -446,6 +467,7 @@ impl App {
         };
         s.light_sheet_in_dark = d.get_set_light_sheet();
         s.start_maximised = d.get_set_start_max();
+        s.format_above = if d.get_set_fmt_above() { (d.get_set_fmt_above_kind().clamp(0, 4) + 1) as u8 } else { 0 };
         if s.theme == ThemeMode::System || s.accent.is_none() {
             self.desktop = desktop();
         }

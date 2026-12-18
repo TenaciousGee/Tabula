@@ -240,6 +240,7 @@ pub struct Models {
     pub charts_s: Rc<VecModel<crate::ChartVM>>,
     pub charts_f: Rc<VecModel<crate::ChartVM>>,
     pub pf_fields: Rc<VecModel<crate::PivotFieldVM>>,
+    pub tabs: Rc<VecModel<crate::TabVM>>,
 }
 
 
@@ -254,6 +255,7 @@ impl App {
             rowh_f: Rc::new(VecModel::default()),
             rowh_s: Rc::new(VecModel::default()),
             charts_s: Rc::new(VecModel::default()),
+            tabs: Rc::new(VecModel::default()),
             charts_f: Rc::new(VecModel::default()),
             pf_fields: Rc::new(VecModel::default()),
         };
@@ -268,6 +270,7 @@ impl App {
             st.set_row_headers_f(ModelRc::from(models.rowh_f.clone()));
             st.set_row_headers(ModelRc::from(models.rowh_s.clone()));
             st.set_charts_s(ModelRc::from(models.charts_s.clone()));
+            st.set_tabs(ModelRc::from(models.tabs.clone()));
             st.set_charts_f(ModelRc::from(models.charts_f.clone()));
             st.set_pf_fields(ModelRc::from(models.pf_fields.clone()));
         }
@@ -587,7 +590,8 @@ impl App {
                 crate::TabVM { name: s.name.clone().into(), active: i == si, color: rgb(s.tab_color.unwrap_or(0)), has_color: s.tab_color.is_some(), index: i as i32, text_color: rgb(s.tab_color.map(settings::contrast_text).unwrap_or(0)) }
             })
             .collect();
-        st.set_tabs(ModelRc::new(VecModel::from(tabs)));
+        // updated in place, so a tab isn't rebuilt between the two clicks of a double-click
+        render::sync(&self.models.tabs, tabs);
         st.set_title(self.file_title().into());
         st.set_can_undo(!self.undo.is_empty());
         st.set_manual_calc(self.wb.manual_calc);
