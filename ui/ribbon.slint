@@ -184,6 +184,7 @@ component DataTab inherits HorizontalLayout {
         HorizontalLayout {
             spacing: 2px;
             BigButton { tip: "Text to Columns"; tip-body: "Split one column of text into several, for example first and last names."; icon: "text-cols"; label: "Text to\nColumns"; clicked => { Api.command("text-to-columns"); } }
+            BigButton { tip: "Convert to Text"; tip-body: "Turn the selected cells into text in one step, the same as Text to Columns with Delimited, Tab and column format Text. Handy for codes and numbers that must keep their leading zeros."; icon: "convert-text"; label: "Convert\nto Text"; clicked => { Api.command("convert-text"); } }
             BigButton { tip: "Remove Duplicates"; tip-body: "Delete duplicate rows. You choose which columns to check."; icon: "dedupe"; label: "Remove\nDuplicates"; clicked => { Api.command("remove-duplicates"); } }
             BigButton { tip: "Data Validation"; tip-body: "Choose what can be typed into cells: whole numbers, dates, a list of choices, text of a set length or a custom rule. Use the arrow to circle invalid data."; icon: "validation"; label: "Data\nValidation"; dropdown: true; split: true; clicked => { Api.command("data-validation"); } drop(x, y) => { Api.open-menu("dv-menu", x, y); } }
         }
@@ -216,6 +217,14 @@ component ViewTab inherits HorizontalLayout {
             SmallButton { tip: "Gridlines"; tip-body: "Show the lines between rows and columns."; icon: State.show-gridlines ? "check" : ""; glyph: State.show-gridlines ? "" : "☐"; glyph-font: "DejaVu Sans"; label: "Gridlines"; clicked => { Api.command("toggle-gridlines"); } }
             SmallButton { tip: "Formula Bar"; tip-body: "Show the formula bar, where you can see and edit formulas."; icon: State.show-formula-bar ? "check" : ""; glyph: State.show-formula-bar ? "" : "☐"; glyph-font: "DejaVu Sans"; label: "Formula Bar"; clicked => { Api.command("toggle-formula-bar"); } }
             SmallButton { tip: "Headings"; tip-body: "Show row numbers and column letters."; icon: State.show-headings ? "check" : ""; glyph: State.show-headings ? "" : "☐"; glyph-font: "DejaVu Sans"; label: "Headings"; clicked => { Api.command("toggle-headings"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Workbook Views";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { tip: "Normal"; tip-body: "The usual view of the sheet."; icon: "grid-view"; label: "Normal"; active: !State.pbp; clicked => { Api.command("view-normal"); } }
+            BigButton { tip: "Page Break Preview"; tip-body: "See where the pages will break when the sheet is printed. Drag the blue lines to move a break or the edge of the print area."; icon: "page-break-preview"; label: "Page Break\nPreview"; active: State.pbp; clicked => { Api.command("page-break-preview"); } }
         }
     }
     RibbonGroup {
@@ -365,6 +374,7 @@ component PageLayoutTab inherits HorizontalLayout {
             BigButton { tip: "Orientation"; tip-body: "Switch the pages between portrait and landscape."; icon: "page-setup"; label: "Orientation"; dropdown: true; drop(x, y) => { Api.open-menu("pl-orient", x, y); } }
             BigButton { tip: "Size"; tip-body: "Choose a paper size."; icon: "page-setup"; label: "Size"; dropdown: true; drop(x, y) => { Api.open-menu("pl-size", x, y); } }
             BigButton { tip: "Print Area"; tip-body: "Mark the selected cells as the part of the sheet to print."; icon: "print-area"; label: "Print\nArea"; dropdown: true; drop(x, y) => { Api.open-menu("pl-area", x, y); } }
+            BigButton { tip: "Breaks"; tip-body: "Add a page break above and to the left of the active cell, remove one, or reset them all. Page Break Preview on the View tab shows them."; icon: "page-break"; label: "Breaks"; dropdown: true; drop(x, y) => { Api.open-menu("breaks", x, y); } }
         }
     }
     RibbonGroup {

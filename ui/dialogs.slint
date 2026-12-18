@@ -1,7 +1,29 @@
 import { Button, CheckBox, LineEdit, SpinBox, ComboBox, ListView, TabWidget, StandardListView, ScrollView, TextEdit } from "std-widgets.slint";
-import { Theme, State, Api, DialogFrame, TipArea, PagePrimVM, LinkRowVM, CheckItemVM, SortLevelVM, RuleVM, TcColVM, FileItemVM, Icon } from "common.slint";
+import { Theme, State, Api, DialogFrame, TipArea, PagePrimVM, LinkRowVM, CheckItemVM, SortLevelVM, RuleVM, TcColVM, FileItemVM, Icon, MenuEntryVM } from "common.slint";
 
 export global Dlg {
+    in-out property <bool> set-start-max;
+    // Select Data Source
+    in-out property <string> sd-range;
+    in property <[CheckItemVM]> sd-series;
+    in-out property <int> sd-series-sel;
+    in property <[CheckItemVM]> sd-cats;
+    in property <bool> sd-scatter;
+    in property <bool> sd-can-switch;
+    in-out property <string> sd-sub;
+    in property <string> sd-error;
+    in property <string> sd-e-title;
+    in-out property <string> sd-e-name;
+    in-out property <string> sd-e-vals;
+    in-out property <string> sd-e-cats;
+    in-out property <string> sd-c-range;
+    in-out property <int> sd-blanks;
+    in-out property <bool> sd-hidden;
+    // Quick Access Toolbar (More Commands…)
+    in property <[MenuEntryVM]> qat-avail;
+    in property <[MenuEntryVM]> qat-cur;
+    in-out property <int> qat-avail-sel;
+    in-out property <int> qat-cur-sel;
     // settings (File > Options)
     in-out property <int> set-theme;
     in property <[string]> set-accent-names;
@@ -257,17 +279,23 @@ export component Swatches inherits VerticalLayout {
     HorizontalLayout { spacing: 3px; for c in std-cols: Rectangle { width: 16px; height: 16px; background: c; border-width: 1px; border-color: #c8c8c8; TouchArea { clicked => { root.picked(c); } } } }
 }
 
-component Radio inherits HorizontalLayout {
+component Radio inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
     callback clicked();
-    spacing: 6px; height: 22px;
-    Rectangle {
-        width: 14px; height: 14px; y: 4px;
-        border-radius: 7px; border-width: 1px; border-color: checked ? Theme.brand : #888;
-        if checked: Rectangle { x: 3px; y: 3px; width: 8px; height: 8px; border-radius: 4px; background: Theme.brand; }
+    height: 22px;
+    min-width: hl.min-width;
+    preferred-width: hl.preferred-width;
+    hl := HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            width: 14px; height: 14px; y: 4px;
+            border-radius: 7px; border-width: 1px; border-color: root.checked ? Theme.brand : #888;
+            if root.checked: Rectangle { x: 3px; y: 3px; width: 8px; height: 8px; border-radius: 4px; background: Theme.brand; }
+        }
+        Text { text: root.text; vertical-alignment: center; font-size: 12px; color: Theme.text; }
     }
-    Text { text: root.text; vertical-alignment: center; font-size: 12px; }
+    // the whole row (circle and label) is the button
     TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -1504,7 +1532,7 @@ component ThemeCard inherits Rectangle {
 
 export component SettingsDialog inherits DialogFrame {
     title: "Tabula Options";
-    panel-width: 560px; panel-height: 560px;
+    panel-width: 560px; panel-height: 650px;
     close => { Api.command("set-cancel"); }
     VerticalLayout {
         padding-left: 18px; padding-right: 18px; padding-bottom: 14px; spacing: 10px;
@@ -1550,6 +1578,9 @@ export component SettingsDialog inherits DialogFrame {
         }
         CheckBox { text: "Keep the sheet white in the dark theme (as Excel does)"; checked <=> Dlg.set-light-sheet; toggled => { Api.command("set-changed"); } }
         Text { text: "With a dark sheet, text and borders with no colour of their own, or set to black, are shown light; cells you've filled keep their colours."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        Text { text: "Start-up"; font-size: 14px; font-weight: 600; color: Theme.text; }
+        Radio { text: "Open at the size and position Tabula had when it was last closed"; checked: !Dlg.set-start-max; clicked => { Dlg.set-start-max = false; Api.command("set-changed"); } }
+        Radio { text: "Open maximised"; checked: Dlg.set-start-max; clicked => { Dlg.set-start-max = true; Api.command("set-changed"); } }
         Rectangle { vertical-stretch: 1; }
         HorizontalLayout {
             spacing: 8px;
@@ -1557,6 +1588,244 @@ export component SettingsDialog inherits DialogFrame {
             Rectangle { }
             Button { text: "OK"; primary: true; clicked => { Api.command("set-ok"); } }
             Button { text: "Cancel"; clicked => { Api.command("set-cancel"); } }
+        }
+    }
+}
+
+component QatList inherits Rectangle {
+    in property <[MenuEntryVM]> items;
+    in-out property <int> sel;
+    callback activated();
+    vertical-stretch: 1; border-width: 1px; border-color: Theme.border; background: Theme.panel;
+    ListView {
+        for m[i] in root.items: Rectangle {
+            height: 26px;
+            background: root.sel == i ? Theme.brand-light : qla.has-hover ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 14px; spacing: 8px;
+                Icon { name: m.icon; width: 16px; height: 16px; y: 5px; }
+                Text { text: m.label; font-size: 12px; vertical-alignment: center; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+            }
+            qla := TouchArea { clicked => { root.sel = i; } double-clicked => { root.sel = i; root.activated(); } }
+        }
+    }
+}
+
+export component QatDialog inherits DialogFrame {
+    title: "Customise the Quick Access Toolbar";
+    panel-width: 600px; panel-height: 460px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        Text { text: "Choose the commands shown at the left of the title bar. Double-click a command to move it across."; font-size: 12px; color: Theme.text; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 10px; vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 4px; horizontal-stretch: 1;
+                Text { text: "Commands"; font-size: 12px; font-weight: 600; color: Theme.text; }
+                QatList { items: Dlg.qat-avail; sel <=> Dlg.qat-avail-sel; activated => { Api.command("qat-add"); } }
+            }
+            VerticalLayout {
+                alignment: center; spacing: 8px; width: 100px;
+                Button { text: "Add >>"; enabled: Dlg.qat-avail.length > 0; clicked => { Api.command("qat-add"); } }
+                Button { text: "<< Remove"; enabled: Dlg.qat-cur.length > 0; clicked => { Api.command("qat-remove"); } }
+            }
+            VerticalLayout {
+                spacing: 4px; horizontal-stretch: 1;
+                Text { text: "Quick Access Toolbar"; font-size: 12px; font-weight: 600; color: Theme.text; }
+                QatList { items: Dlg.qat-cur; sel <=> Dlg.qat-cur-sel; activated => { Api.command("qat-remove"); } }
+            }
+            VerticalLayout {
+                alignment: center; spacing: 8px; width: 70px;
+                Button { text: "Up"; enabled: Dlg.qat-cur-sel > 0; clicked => { Api.command("qat-up"); } }
+                Button { text: "Down"; enabled: Dlg.qat-cur-sel < Dlg.qat-cur.length - 1; clicked => { Api.command("qat-down"); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px; padding-top: 4px; padding-bottom: 12px;
+            Button { text: "Reset to Default"; clicked => { Api.command("qat-default"); } }
+            Rectangle { }
+            Button { text: "OK"; primary: true; clicked => { Api.command("qat-ok"); } }
+            Button { text: "Cancel"; clicked => { Api.command("dialog-cancel"); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Select Data Source
+
+// the button beside a range box: collapse the dialog and drag across the cells
+component SdPick inherits Rectangle {
+    in property <string> field;
+    width: 26px; height: 26px; border-radius: 3px;
+    border-width: 1px; border-color: Theme.border;
+    background: spa.has-hover ? Theme.hover : Theme.panel;
+    Icon { name: "range-pick"; width: 16px; height: 16px; }
+    spa := TipArea { tip: "Select Range"; tip-body: "Hide this dialog and drag across the cells to use. Esc brings the dialog back."; clicked => { Api.command("sd-pick:" + root.field); } }
+}
+
+component SdToolButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 26px; width: stt.preferred-width + (root.icon != "" ? 30px : 14px);
+    border-radius: 3px;
+    border-width: 1px; border-color: sta.has-hover && root.enabled ? Theme.brand : Theme.border;
+    background: sta.has-hover && root.enabled ? Theme.hover : Theme.panel;
+    opacity: root.enabled ? 1 : 0.45;
+    HorizontalLayout {
+        padding-left: 6px; padding-right: 6px; spacing: 5px; alignment: center;
+        if root.icon != "": Icon { name: root.icon; width: 14px; height: 14px; y: 6px; }
+        stt := Text { text: root.label; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+    }
+    sta := TipArea { tip: root.tip; enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component SdList inherits Rectangle {
+    in property <[CheckItemVM]> items;
+    in property <int> sel: -1;
+    in property <string> toggle-cmd;
+    callback select(int);
+    vertical-stretch: 1;
+    border-width: 1px; border-color: Theme.border; background: Theme.panel;
+    ListView {
+        for it[i] in root.items: Rectangle {
+            height: 24px;
+            background: root.sel == i ? Theme.brand-light : sla.has-hover ? Theme.hover : transparent;
+            sla := TouchArea { clicked => { root.select(i); } double-clicked => { root.select(i); Api.command("sd-edit"); } }
+            HorizontalLayout {
+                padding-left: 6px; spacing: 8px;
+                Rectangle {
+                    width: 14px; height: 14px; y: 5px; border-radius: 2px;
+                    border-width: 1px; border-color: it.checked ? Theme.brand : #888;
+                    background: it.checked ? Theme.brand : Theme.panel;
+                    if it.checked: Icon { name: "check"; width: 11px; height: 11px; colorize: white; }
+                    TouchArea { clicked => { root.select(i); Api.command(root.toggle-cmd + i); } }
+                }
+                Text { text: it.label; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            }
+        }
+    }
+}
+
+component SdRefRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> field;
+    in property <string> placeholder;
+    in-out property <string> value;
+    spacing: 6px; height: 26px;
+    Text { text: root.label; width: 120px; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+    LineEdit { text <=> root.value; placeholder-text: root.placeholder; font-size: 12px; horizontal-stretch: 1; }
+    SdPick { field: root.field; }
+}
+
+export component SelectDataDialog inherits DialogFrame {
+    title: "Select Data Source";
+    panel-width: 640px; panel-height: 480px;
+    // keep the chart easy to see: the selected series is outlined on it
+    dim: 0.06;
+    close => { Api.command("sd-cancel"); }
+    backdrop-clicked(x, y) => { Api.backdrop-click(x, y); }
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; padding-bottom: 12px; spacing: 8px;
+        HorizontalLayout {
+            spacing: 6px; height: 28px;
+            Text { text: "Chart data range:"; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+            range := LineEdit {
+                text <=> Dlg.sd-range; font-size: 12px; horizontal-stretch: 1;
+                placeholder-text: "The series are set one by one; enter a range to rebuild the chart from it";
+                accepted => { Api.command("sd-range"); }
+            }
+            SdPick { field: "range"; }
+        }
+        HorizontalLayout {
+            alignment: center; height: 30px;
+            SdToolButton {
+                icon: "chart-type"; label: "Switch Row/Column"; enabled: Dlg.sd-can-switch;
+                tip: "Plot the rows as series instead of the columns, or the other way round.";
+                clicked => { Api.command("sd-switch"); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px; vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 4px; horizontal-stretch: 1;
+                Text { text: "Legend Entries (Series)"; font-size: 12px; font-weight: 600; color: Theme.text; }
+                HorizontalLayout {
+                    spacing: 4px; alignment: start;
+                    SdToolButton { icon: "add-element"; label: "Add"; tip: "Add a series to the chart."; clicked => { Api.command("sd-add"); } }
+                    SdToolButton { icon: "comment-edit"; label: "Edit"; enabled: Dlg.sd-series.length > 0; tip: "Change the selected series' name and values."; clicked => { Api.command("sd-edit"); } }
+                    SdToolButton { icon: "delete"; label: "Remove"; enabled: Dlg.sd-series.length > 0; tip: "Take the selected series out of the chart. The data stays in the sheet."; clicked => { Api.command("sd-remove"); } }
+                    SdToolButton { label: "▲"; enabled: Dlg.sd-series-sel > 0; tip: "Move Up"; clicked => { Api.command("sd-up"); } }
+                    SdToolButton { label: "▼"; enabled: Dlg.sd-series-sel < Dlg.sd-series.length - 1; tip: "Move Down"; clicked => { Api.command("sd-down"); } }
+                }
+                SdList { items: Dlg.sd-series; sel: Dlg.sd-series-sel; toggle-cmd: "sd-series-toggle:"; select(i) => { Dlg.sd-series-sel = i; Api.command("sd-select:" + i); } }
+            }
+            VerticalLayout {
+                spacing: 4px; horizontal-stretch: 1;
+                Text { text: Dlg.sd-scatter ? "X values" : "Horizontal (Category) Axis Labels"; font-size: 12px; font-weight: 600; color: Theme.text; }
+                HorizontalLayout {
+                    spacing: 4px; alignment: start;
+                    SdToolButton { icon: "comment-edit"; label: "Edit"; enabled: !Dlg.sd-scatter; tip: "Choose the cells that label the categories."; clicked => { Api.command("sd-cats-edit"); } }
+                }
+                SdList { items: Dlg.sd-cats; toggle-cmd: "sd-cat-toggle:"; }
+            }
+        }
+        if Dlg.sd-error != "" && Dlg.sd-sub == "": Text { text: Dlg.sd-error; color: #c42b1c; font-size: 11.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            SdToolButton { label: "Hidden and Empty Cells"; tip: "Choose how empty cells and data in hidden rows and columns show in the chart."; clicked => { Api.command("sd-blanks-open"); } }
+            Rectangle { }
+            Button { text: "OK"; primary: true; clicked => { Api.command("sd-ok"); } }
+            Button { text: "Cancel"; clicked => { Api.command("sd-cancel"); } }
+        }
+    }
+    if Dlg.sd-sub == "series": DialogFrame {
+        title: Dlg.sd-e-title; panel-width: 470px; panel-height: Dlg.sd-scatter ? 260px : 228px;
+        close => { Api.command("sd-sub-cancel"); }
+        VerticalLayout {
+            padding-left: 14px; padding-right: 14px; padding-bottom: 12px; spacing: 8px;
+            SdRefRow { label: "Series name:"; field: "name"; value <=> Dlg.sd-e-name; placeholder: "=Sheet1!$B$1, or type a name"; }
+            if Dlg.sd-scatter: SdRefRow { label: "Series X values:"; field: "cats"; value <=> Dlg.sd-e-cats; placeholder: "=Sheet1!$A$2:$A$13"; }
+            SdRefRow { label: Dlg.sd-scatter ? "Series Y values:" : "Series values:"; field: "vals"; value <=> Dlg.sd-e-vals; placeholder: "=Sheet1!$B$2:$B$13"; }
+            Text { text: Dlg.sd-error != "" ? Dlg.sd-error : "A name can be a cell (=Sheet1!$B$1) or text. Use the buttons to pick the cells on the sheet."; color: Dlg.sd-error != "" ? #c42b1c : Theme.muted; font-size: 11.5px; wrap: word-wrap; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout { spacing: 8px; alignment: end;
+                Button { text: "OK"; primary: true; clicked => { Api.command("sd-sub-ok"); } }
+                Button { text: "Cancel"; clicked => { Api.command("sd-sub-cancel"); } }
+            }
+        }
+    }
+    if Dlg.sd-sub == "cats": DialogFrame {
+        title: "Axis Labels"; panel-width: 470px; panel-height: 190px;
+        close => { Api.command("sd-sub-cancel"); }
+        VerticalLayout {
+            padding-left: 14px; padding-right: 14px; padding-bottom: 12px; spacing: 8px;
+            SdRefRow { label: "Axis label range:"; field: "crange"; value <=> Dlg.sd-c-range; placeholder: "=Sheet1!$A$2:$A$13"; }
+            Text { text: Dlg.sd-error != "" ? Dlg.sd-error : "Every series uses these labels. Leave it blank to number the categories 1, 2, 3…"; color: Dlg.sd-error != "" ? #c42b1c : Theme.muted; font-size: 11.5px; wrap: word-wrap; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout { spacing: 8px; alignment: end;
+                Button { text: "OK"; primary: true; clicked => { Api.command("sd-sub-ok"); } }
+                Button { text: "Cancel"; clicked => { Api.command("sd-sub-cancel"); } }
+            }
+        }
+    }
+    if Dlg.sd-sub == "blanks": DialogFrame {
+        title: "Hidden and Empty Cell Settings"; panel-width: 380px; panel-height: 230px;
+        close => { Api.command("sd-sub-cancel"); }
+        VerticalLayout {
+            padding-left: 14px; padding-right: 14px; padding-bottom: 12px; spacing: 6px;
+            Text { text: "Show empty cells as:"; font-size: 12px; color: Theme.text; }
+            Radio { text: "Gaps"; checked: Dlg.sd-blanks == 0; clicked => { Dlg.sd-blanks = 0; } }
+            Radio { text: "Zero"; checked: Dlg.sd-blanks == 1; clicked => { Dlg.sd-blanks = 1; } }
+            Radio { text: "Connect data points with line"; checked: Dlg.sd-blanks == 2; clicked => { Dlg.sd-blanks = 2; } }
+            CheckBox { text: "Show data in hidden rows and columns"; checked <=> Dlg.sd-hidden; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout { spacing: 8px; alignment: end;
+                Button { text: "OK"; primary: true; clicked => { Api.command("sd-sub-ok"); } }
+                Button { text: "Cancel"; clicked => { Api.command("sd-sub-cancel"); } }
+            }
         }
     }
 }

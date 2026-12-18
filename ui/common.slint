@@ -20,6 +20,7 @@ export struct HeaderVM { pos: length, size: length, label: string, selected: boo
 export struct LineVM { pos: length, len: length, thick: bool }
 export struct TabVM { name: string, active: bool, color: color, has-color: bool, index: int, text-color: color }
 export struct OutlineVM { x: length, y: length, w: length, h: length, kind: int, plus: bool, level: int, start: int, end: int }
+export struct PbpVM { kind: int, x: length, y: length, w: length, h: length, text: string, size: length }
 export struct MenuEntryVM { label: string, cmd: string, separator: bool, checked: bool, shortcut: string, icon: string }
 export struct CheckItemVM { label: string, key: string, checked: bool }
 export struct SortLevelVM { col: int, ascending: bool }
@@ -28,7 +29,8 @@ export struct FileItemVM { name: string, is-dir: bool, size: string, modified: s
 export struct TcColVM { header: string, selected: bool, cells: [string], chars: int }
 export struct ChartPathVM { d: string, fill: color, stroke: color, sw: length }
 export struct ChartTextVM { x: length, y: length, w: length, h: length, text: string, size: length, color: color, bold: bool, align: int, rot: float, wrap: bool }
-export struct ChartVM { index: int, x: length, y: length, w: length, h: length, selected: bool, paths: [ChartPathVM], texts: [ChartTextVM], sel-show: bool, sel-x: length, sel-y: length, sel-w: length, sel-h: length }
+export struct PtVM { x: length, y: length }
+export struct ChartVM { index: int, x: length, y: length, w: length, h: length, selected: bool, paths: [ChartPathVM], texts: [ChartTextVM], sel-show: bool, sel-x: length, sel-y: length, sel-w: length, sel-h: length, sel-halo: string, sel-outline: string, sel-handles: [PtVM] }
 export struct PivotFieldVM { label: string, checked: bool, col: int }
 export struct NoteVM { x: length, y: length, w: length, h: length, ax: length, ay: length, author: string, text: string, editing: bool }
 export struct RefBoxVM { x: length, y: length, w: length, h: length, color: color, handle: bool, tint: bool }
@@ -99,6 +101,21 @@ export global State {
     in property <bool> freeze-show-x; in property <bool> freeze-show-y;
     in property <bool> resize-guide;
     in property <length> resize-pos;
+    in property <string> resize-label;
+    // Quick Format popup beside a clicked chart element
+    in property <bool> qf-open;
+    in-out property <length> qf-x;
+    in-out property <length> qf-y;
+    in property <string> qf-title;
+    in property <string> qf-colour-label;
+    in property <bool> qf-series;
+    in property <bool> qf-line;
+    in property <float> qf-width;
+    in property <bool> qf-markers;
+    in property <bool> qf-smooth;
+    in property <bool> qf-labels;
+    in property <bool> qf-bold;
+    in property <bool> qf-can-bold;
     in property <bool> resize-vertical;
     // editing
     in-out property <bool> editing;
@@ -169,6 +186,13 @@ export global State {
     // popup menu
     in-out property <bool> menu-open;
     in property <[MenuEntryVM]> menu-items;
+    in property <[MenuEntryVM]> qat;
+    in property <bool> pbp;
+    // a file opening or saving in the background
+    in property <bool> busy;
+    in property <string> busy-text;
+    in property <float> busy-progress;
+    in property <[PbpVM]> pbp-items;
     in property <length> menu-x; in property <length> menu-y;
     // colour palette
     in-out property <bool> palette-open;
@@ -232,6 +256,10 @@ export global Api {
     callback filter-click(int, int, length, length);
     callback zoom(int);
     callback open-menu(string, length, length);
+    // right-click on the backdrop of an open menu (window coordinates)
+    callback menu-right-click(length, length);
+    // a click behind a dialog (Select Data picks a series on the chart this way)
+    callback backdrop-click(length, length);
     callback open-palette(string, length, length);
     callback chart-select(int);
     // chart index, position inside the chart, double-click
@@ -253,6 +281,19 @@ export component Icon inherits Image {
     colorize: Theme.text;
     source:
         name == "paste" ? @image-url("icons/paste.svg") :
+        name == "grid-view" ? @image-url("icons/grid-view.svg") :
+        name == "paste-values" ? @image-url("icons/paste-values.svg") :
+        name == "paste-formats" ? @image-url("icons/paste-formats.svg") :
+        name == "paste-values-formats" ? @image-url("icons/paste-values-formats.svg") :
+        name == "paste-transpose" ? @image-url("icons/paste-transpose.svg") :
+        name == "paste-widths" ? @image-url("icons/paste-widths.svg") :
+        name == "paste-negative" ? @image-url("icons/paste-negative.svg") :
+        name == "paste-special" ? @image-url("icons/paste-special.svg") :
+        name == "convert-text" ? @image-url("icons/convert-text.svg") :
+        name == "save-as" ? @image-url("icons/save-as.svg") :
+        name == "page-break" ? @image-url("icons/page-break.svg") :
+        name == "page-break-preview" ? @image-url("icons/page-break-preview.svg") :
+        name == "qat-more" ? @image-url("icons/qat-more.svg") :
         name == "cut" ? @image-url("icons/cut.svg") :
         name == "copy" ? @image-url("icons/copy.svg") :
         name == "painter" ? @image-url("icons/painter.svg") :
@@ -573,12 +614,20 @@ export component DialogFrame inherits Rectangle {
     in property <string> title;
     in property <length> panel-width: 420px;
     in property <length> panel-height: 300px;
+    // how dark the sheet behind goes (lighter where the dialog works on what's behind it)
+    in property <float> dim: 0.25;
     callback close();
-    background: #00000040;
-    TouchArea { }
+    // how far the dialog has been dragged by its title bar
+    property <length> dx;
+    property <length> dy;
+    // a click on the sheet behind the dialog (window coordinates)
+    callback backdrop-clicked(length, length);
+    background: rgba(0, 0, 0, root.dim);
+    TouchArea { clicked => { root.backdrop-clicked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
     panel := Rectangle {
-        x: (parent.width - root.panel-width) / 2;
-        y: max(20px, (parent.height - root.panel-height) / 2);
+        // dragged, but always with the title bar on screen
+        x: max(60px - root.panel-width, min(root.width - 60px, (parent.width - root.panel-width) / 2 + root.dx));
+        y: max(0px, min(root.height - 38px, max(20px, (parent.height - root.panel-height) / 2) + root.dy));
         width: root.panel-width; height: root.panel-height;
         background: Theme.panel;
         border-radius: 8px;
@@ -588,6 +637,16 @@ export component DialogFrame inherits Rectangle {
             padding: 0;
             Rectangle {
                 height: 38px;
+                // drag the title bar to move the dialog
+                TouchArea {
+                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.move;
+                    moved => {
+                        if self.pressed {
+                            root.dx += self.mouse-x - self.pressed-x;
+                            root.dy += self.mouse-y - self.pressed-y;
+                        }
+                    }
+                }
                 HorizontalLayout {
                     padding-left: 16px; padding-right: 6px;
                     Text { text: root.title; font-size: 14px; font-weight: 600; vertical-alignment: center; color: Theme.text; horizontal-stretch: 1; }
