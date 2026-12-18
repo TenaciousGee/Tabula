@@ -6,10 +6,6 @@ with Excel's grid, ribbon layout, keyboard shortcuts and formula behaviour.
 
 ![icon](assets/tabula-128.png)
 
-![Tabula with dark theme enabled plus white sheet](docs/dark_theme_alt.png)
-
-![Tabula with dark theme](docs/dark_theme.png)
-
 ## Install
 
 ```bash
@@ -58,6 +54,11 @@ zoom (10–400%), frozen panes drawn as separate panes so selections never bleed
 hidden rows/columns, text overflow into empty neighbouring cells, and `####` when a number doesn't fit.
 The scroll bars span a standard working area of 1,000 rows × 100 columns (or the data plus a margin,
 if larger), so dragging a thumb to the end always reaches the end of the sheet's working area.
+
+**Quick Access Toolbar:** the buttons at the left of the title bar are yours to choose. The arrow
+at their end ticks commands on and off, and More Commands… adds, removes and reorders them from a
+list of about 25. The default is Save, Save As, Clear Filter, Undo and Redo, and Reset to Default
+brings that back. Your choice is kept in `~/.config/tabula/settings`.
 
 **Tooltips:** every ribbon button, the Quick Access Toolbar, the formula bar buttons, the sheet
 tab buttons and the chart Format pane show an Excel-style tooltip (name, shortcut and a
@@ -109,6 +110,23 @@ break down then across, as Excel does, and include fills, borders, wrapped and o
 merged cells and charts. Page Layout > Print Area sets or clears the print area from the
 selection. Print areas and page settings are saved in `.xlsx` files.
 
+**Opening and saving large files:** files open and save in the background, so the window keeps
+responding. A short progress bar at the right of the status bar, beside the view buttons, shows how far it
+has got. Opening a
+file from the desktop (or the command line) shows a small Tabula window with a progress bar until
+the workbook is ready; small files skip it and open straight away. Closing Tabula while a save is
+running waits for the save to finish, so the file is never left half written.
+
+**Page Break Preview (View tab, or the button beside the zoom slider):** the sheet shows its
+printed pages, each labelled "Page N", with everything outside the print area greyed out.
+Automatic page breaks are dashed blue lines, manual ones and the print area's edge are solid.
+Drag any of them: an automatic break becomes a manual one where you drop it, a break dragged off
+the print area is removed, and dragging the edge changes the print area. Page Layout > Breaks (and
+the right-click menu in this view) inserts a break above and left of the active cell, removes one,
+or resets them all. Manual breaks move with inserted and deleted rows, are used for printing and
+PDFs, and are saved in `.xlsx` along with the view, so Excel opens the sheet the same way. As in
+Excel, a sheet set to fit on a number of pages ignores manual breaks.
+
 **Sheet tabs:** add, rename (double-click), delete, duplicate, reorder, colour, hide and unhide.
 A coloured tab is filled with its colour, and its name is drawn in black or white, whichever is
 easier to read on that colour. The active tab has bold text and an underline.
@@ -128,10 +146,42 @@ and read back from `.xlsx` files made by Excel or other programs.
 
 **Chart data ranges:** with a chart selected, its ranges are outlined on the sheet as in Excel
 (purple for category labels, blue for values, green for series names). Drag the handle at a
-range's bottom-right corner to make it longer or shorter; ranges running alongside it follow,
-so every series and the labels stay the same length. In the Format pane (Chart Design > Format
+range's bottom-right corner to make it longer or shorter. With the whole chart selected, ranges
+running alongside it follow, so every series and the labels stay the same length; with one series
+selected (click its line, bars or slices), only that series' range changes, so each series can
+cover its own cells. In the Format pane (Chart Design > Format
 Selection), each series has Series name, Series values and Category labels fields; the
 range button beside each one lets you click and drag across the cells to use instead of typing.
+**Select Data Source** (Chart Design > Select Data, or right-click a chart) works as in Excel: the
+chart data range with a button to pick it on the sheet, Switch Row/Column, Legend Entries (Series)
+with Add, Edit, Remove and Move Up/Down, the Horizontal (Category) Axis Labels with Edit, a tick box
+to show or hide each series and category, and Hidden and Empty Cells (show empty cells as gaps,
+zero or a connecting line, and whether data in hidden rows and columns is plotted). Edit Series
+takes the series name (a cell or text) and values, and for scatter charts the X values; every
+range box has a button that hides the dialog while you drag across the cells (Esc brings it back).
+Changes show in the chart as you make them, and Cancel puts the chart back as it was. Choosing a
+series in the list selects it on the chart too (outlined, with its cells shaded on the sheet), and
+clicking a series on the chart behind the dialog selects it in the list, so it's always clear which
+is which. The sheet behind is only lightly dimmed so the chart stays easy to see.
+
+**Dialogs** can be moved: drag them by their title bar.
+
+**Start-up window** (File > Options > Start-up): open Tabula maximised, or at the size and position
+it had when it was last closed (the default). The window's place is saved when Tabula closes.
+
+**Selecting chart elements:** the outline follows the element itself, as in Excel: a selected line
+gets a soft halo along its path (curves included) with a handle on every data point, each bar or
+slice of a selected series is outlined, and a single selected point or slice is outlined on its own.
+
+**Quick Format:** click a chart element (a series, the title, the legend, an axis, the data labels
+or the plot area) and a small panel opens beside it: a colour palette for its line, fill or text,
+the line weight for line series, Markers, Smooth and Labels for a series, Bold for text, and More
+Options… for the full Format pane. Clicking a series also shades its cells in the sheet (name in
+green, categories in purple, values in blue), so you can see where its data comes from.
+
+**Resizing columns and rows:** while you drag a column or row border, a label beside it shows the
+new size in points and pixels, for example "Width: 48.00 pt (64 px)".
+
 **Chart Filters** (Chart Design tab or the chart's right-click menu) tick boxes choose which series
 and which categories the chart shows, without touching the data. A single series can also be
 hidden with "Show this series in the chart" in the Format pane. Hidden series keep their colours.
@@ -181,14 +231,18 @@ Values as negative; Add/Subtract/Multiply/Divide; Skip blanks; Transpose), Paste
 Paste as Negative, Paste Transpose, Paste Formatting, Format Painter, Fill Down/Right,
 Undo/Redo, Find & Replace, Go To, Insert/Delete cells/rows/columns (references adjust like Excel),
 formula point-mode (click or arrow to insert references), F4 absolute/relative cycling,
-automatic closing of brackets.
+automatic closing of brackets. The right-click menu groups the paste choices as a row of icons
+under "Paste Options:" (Paste, Values, Formatting, Values and Formats, Transpose, Column Widths,
+As Negative, Paste Special…), each with a tooltip.
 
 **Data:** Sort A→Z / Z→A and multi-level Custom Sort (Excel ordering: numbers, text, logicals,
 errors, blanks last), AutoFilter with value checklists, search and custom conditions,
 Remove Duplicates, the full three-step Text to Columns wizard (delimited or fixed width with automatic
 detection; break lines you click, drag and double-click; text qualifier; per-column General / Text /
 Date (DMY, MDY, YMD, MYD, DYM, YDM) / Do not import; destination; decimal and thousands separators;
-trailing minus; overwrite warning), Group/Ungroup rows and columns
+trailing minus; overwrite warning), **Convert to Text** (next to Text to Columns, and on the
+right-click menu): one click does what the wizard does with Delimited, Tab and column format Text,
+turning numbers, dates and formula results in the selected columns into text, Group/Ungroup rows and columns
 with outline buttons and level buttons, Show/Hide Detail.
 
 **Formatting:** Format Cells dialog with Number (General, Number, Currency, Accounting, Date,
@@ -323,6 +377,16 @@ Ctrl+mouse wheel to zoom and Shift+wheel to scroll sideways.
   (`.xlsx` and `.ods`), so it can still be refreshed and rearranged after reopening in Tabula. Excel
   sees it as ordinary cells rather than a live PivotTable.
 - **Charts in files:** `.xlsx` keeps charts. `.ods` and `.xls` don't store them yet (you get a warning).
+  A chart that came from Excel and hasn't been changed in Tabula is written back exactly as Excel
+  wrote it, together with its style and colour parts, so combo charts, trendlines, error bars,
+  styles and other details Tabula doesn't edit are kept. Its references follow renamed sheets and
+  inserted or deleted rows and columns, and the values cached in the chart (series names,
+  categories and values) are refreshed from the sheet, so Excel shows the right legend names.
+  Series names come from their cells even when those rows or columns are hidden (for example
+  inside a collapsed group), as in Excel, and a chart set to "Show data in hidden rows and
+  columns" keeps that setting.
+  A chart you edit in Tabula is rebuilt from Tabula's model; line and scatter series keep straight
+  or smoothed lines exactly as they were. Chart sheets stay chart sheets.
   A PivotChart reopens as an ordinary chart of the PivotTable's cells.
 - **Notes vs threaded comments:** Tabula's notes are Excel's classic notes. Threaded comments
   (Excel 365's reply chains) aren't read. `.xls` files don't keep notes (you get a warning).
@@ -330,6 +394,12 @@ Ctrl+mouse wheel to zoom and Shift+wheel to scroll sideways.
   save those cells as values (you get a warning).
 - **Chart Filters** are kept by Tabula in `.xlsx` files. Excel shows every series and category
   when it opens the file.
+- **Groups:** row and column groups (Data > Group) are read from and saved to `.xlsx`, including
+  nested levels and collapsed groups.
+- **Dates:** Excel's built-in short date follows your computer's region (06/12/2026 in the UK), as
+  it does in Excel, and is saved back as Excel's own short date.
+- **Page breaks in `.ods`/`.xls`:** only `.xlsx` keeps manual page breaks and the Page Break
+  Preview view.
 - **Data validation in `.ods`/`.xls`:** only `.xlsx` keeps validation rules; the other formats
   warn you that they won't be saved.
 - **Opening very large `.xlsx` files** is dominated by reading the file. Tabula keeps Excel's

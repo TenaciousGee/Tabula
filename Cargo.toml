@@ -16,7 +16,7 @@ cfb = "0.10"
 quick-xml = "0.37"
 chrono = "0.4"
 rfd = "0.15"
-arboard = "3"
+arboard = { version = "3", features = ["wayland-data-control"] }
 regex = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 ttf-parser = "0.25"
@@ -26,6 +26,15 @@ mimalloc = { version = "0.1", default-features = false }
 
 [build-dependencies]
 slint-build = "1"
+
+# quicker builds for trying changes out (cargo build --profile fast); releases use [profile.release]
+[profile.fast]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
 
 [profile.release]
 opt-level = 3
