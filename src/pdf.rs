@@ -41,37 +41,35 @@ impl Writer {
     }
 }
 
-/// Convert an SVG-style path (M/L/Z with absolute coordinates) to PDF operators, flipping y.
+/// Convert an SVG-style path (M/L/C/Z with absolute coordinates) to PDF operators, flipping y.
 fn path_ops(d: &str, page_h: f32) -> String {
     let mut out = String::new();
-    let toks: Vec<&str> = d.split_whitespace().collect();
-    let mut i = 0;
-    let mut cmd = "M";
-    while i < toks.len() {
-        let t = toks[i];
+    let (mut cmd, mut nums) = ("M", Vec::<f32>::new());
+    for t in d.split_whitespace() {
         match t {
-            "M" | "L" => {
+            "M" | "L" | "C" => {
                 cmd = t;
-                i += 1;
-                continue;
+                nums.clear();
             }
-            "Z" | "z" => {
-                out.push_str("h\n");
-                i += 1;
-                continue;
+            "Z" | "z" => out.push_str("h\n"),
+            _ => {
+                let Ok(n) = t.parse::<f32>() else { continue };
+                nums.push(if nums.len() % 2 == 1 { page_h - n } else { n });
+                if nums.len() == if cmd == "C" { 6 } else { 2 } {
+                    for n in nums.drain(..) {
+                        out.push_str(&format!("{:.2} ", n));
+                    }
+                    out.push_str(match cmd {
+                        "M" => "m\n",
+                        "C" => "c\n",
+                        _ => "l\n",
+                    });
+                    if cmd == "M" {
+                        cmd = "L";
+                    }
+                }
             }
-            _ => {}
         }
-        if i + 1 >= toks.len() {
-            break;
-        }
-        let (Ok(x), Ok(y)) = (toks[i].parse::<f32>(), toks[i + 1].parse::<f32>()) else {
-            i += 1;
-            continue;
-        };
-        out.push_str(&format!("{:.2} {:.2} {}\n", x, page_h - y, if cmd == "M" { "m" } else { "l" }));
-        cmd = "L";
-        i += 2;
     }
     out
 }

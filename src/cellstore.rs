@@ -6,6 +6,7 @@
 //! and keeps the used area cached so it isn't recomputed on every screen refresh.
 
 use crate::workbook::Cell;
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::ops::{Bound, RangeBounds};
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,18 @@ struct Extents {
     used: (u32, u32),
 }
 
+impl Extents {
+    fn cover(&mut self, (r, c): (u32, u32), cell: &Cell) {
+        let blank = cell.is_blank();
+        if !blank {
+            self.data = (self.data.0.max(r + 1), self.data.1.max(c + 1));
+        }
+        if !blank || cell.style != 0 {
+            self.used = (self.used.0.max(r + 1), self.used.1.max(c + 1));
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CellStore {
     blocks: BTreeMap<u32, Arc<Block>>,
@@ -29,11 +42,19 @@ pub struct CellStore {
     touched: Vec<(u32, u32)>,
     overflow: bool,
     ext: Mutex<Option<Extents>>,
+    /// Changes whenever the cells do, and never repeats: results worked out from the cells
+    /// (conditional formatting) can be kept while it stays the same.
+    version: u64,
+}
+
+fn next_version() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Clone for CellStore {
     fn clone(&self) -> Self {
-        CellStore { blocks: self.blocks.clone(), len: self.len, touched: self.touched.clone(), overflow: self.overflow, ext: Mutex::new(*self.ext.lock().unwrap()) }
+        CellStore { blocks: self.blocks.clone(), len: self.len, touched: self.touched.clone(), overflow: self.overflow, ext: Mutex::new(*self.ext.lock().unwrap()), version: self.version }
     }
 }
 
@@ -55,7 +76,12 @@ impl CellStore {
         Self::default()
     }
 
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     fn touch(&mut self, k: (u32, u32)) {
+        self.version = next_version();
         if !self.overflow {
             if self.touched.len() >= TOUCH_LIMIT {
                 self.overflow = true;
@@ -80,12 +106,78 @@ impl CellStore {
         if std::mem::replace(&mut self.overflow, false) { None } else { Some(t) }
     }
 
+    /// Cells whose value or formula differ from another copy of this store (an undo snapshot).
+    /// Blocks the two copies still share are skipped, so this costs little. None if more than
+    /// `limit` cells differ.
+    pub fn differences(&self, other: &CellStore, limit: usize) -> Option<Vec<(u32, u32)>> {
+        let mut out = Vec::new();
+        let keys: std::collections::BTreeSet<u32> = self.blocks.keys().chain(other.blocks.keys()).copied().collect();
+        for b in keys {
+            let (x, y) = (self.blocks.get(&b), other.blocks.get(&b));
+            if let (Some(x), Some(y)) = (x, y) {
+                if Arc::ptr_eq(x, y) {
+                    continue;
+                }
+            }
+            let empty = Block::new();
+            let (x, y) = (x.map(|a| a.as_ref()).unwrap_or(&empty), y.map(|a| a.as_ref()).unwrap_or(&empty));
+            for (k, c) in x {
+                match y.get(k) {
+                    Some(d) if d.formula == c.formula && d.value == c.value => {}
+                    _ => out.push(*k),
+                }
+            }
+            for k in y.keys() {
+                if !x.contains_key(k) {
+                    out.push(*k);
+                }
+            }
+            if out.len() > limit {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    /// Calls `f` with each cell that differs in any way from another copy of this store, here and there.
+    pub fn each_difference(&self, other: &CellStore, mut f: impl FnMut((u32, u32), Option<&Cell>, Option<&Cell>)) {
+        let keys: std::collections::BTreeSet<u32> = self.blocks.keys().chain(other.blocks.keys()).copied().collect();
+        let empty = Block::new();
+        for b in keys {
+            let (x, y) = (self.blocks.get(&b), other.blocks.get(&b));
+            if x.zip(y).is_some_and(|(x, y)| Arc::ptr_eq(x, y)) {
+                continue;
+            }
+            let (x, y) = (x.map(|a| a.as_ref()).unwrap_or(&empty), y.map(|a| a.as_ref()).unwrap_or(&empty));
+            for (k, c) in x {
+                let d = y.get(k);
+                if d.is_none_or(|d| d.formula != c.formula || d.value != c.value || d.style != c.style) {
+                    f(*k, Some(c), d);
+                }
+            }
+            for (k, d) in y.iter().filter(|(k, _)| !x.contains_key(k)) {
+                f(*k, None, Some(d));
+            }
+        }
+    }
+
+    /// Log a cell as changed (so the next recalculation looks at it).
+    pub fn mark_changed(&mut self, k: (u32, u32)) {
+        self.touch(k);
+    }
+
+    /// Changes logged so far, without clearing them (None if there were too many to list).
+    pub fn peek_touched(&self) -> Option<&[(u32, u32)]> {
+        if self.overflow { None } else { Some(&self.touched) }
+    }
+
     pub fn has_touched(&self) -> bool {
         self.overflow || !self.touched.is_empty()
     }
 
     /// Log the whole sheet as changed (after rows or columns move).
     pub fn mark_all_changed(&mut self) {
+        self.version = next_version();
         self.overflow = true;
         self.touched = Vec::new();
         *self.ext.lock().unwrap() = None;
@@ -114,6 +206,7 @@ impl CellStore {
     }
 
     pub fn get_mut(&mut self, k: &(u32, u32)) -> Option<&mut Cell> {
+        self.version = next_version();
         if !self.contains_key(k) {
             return None;
         }
@@ -123,6 +216,7 @@ impl CellStore {
 
     /// Change a formula's result without logging it as an edit (used by recalculation).
     pub fn set_value_quiet(&mut self, k: &(u32, u32), v: crate::value::Value) {
+        self.version = next_version();
         if let Some(b) = self.blocks.get_mut(&(k.0 >> SHIFT)) {
             if let Some(c) = b.get(k) {
                 if c.value == v {
@@ -135,6 +229,36 @@ impl CellStore {
                 c.value = v;
             }
         }
+    }
+
+    /// A store holding these cells (a later duplicate replaces an earlier one), built block by
+    /// block in one go: much quicker than inserting a large sheet's cells one at a time.
+    pub fn from_cells(mut cells: Vec<((u32, u32), Cell)>) -> CellStore {
+        // files list cells row by row, so this is normally already in order
+        if !cells.windows(2).all(|w| w[0].0 < w[1].0) {
+            cells.sort_by_key(|c| c.0);
+        }
+        // each block is built on whichever thread is free, noting how far its cells reach
+        let built: Vec<(u32, Block, Extents)> = cells
+            .par_chunk_by_mut(|a, b| a.0 .0 >> SHIFT == b.0 .0 >> SHIFT)
+            .map(|run| {
+                let mut x = Extents::default();
+                for (k, c) in run.iter() {
+                    x.cover(*k, c);
+                }
+                (run[0].0 .0 >> SHIFT, run.iter_mut().map(|(k, c)| (*k, std::mem::take(c))).collect(), x)
+            })
+            .collect();
+        let mut ext = Extents::default();
+        let mut len = 0;
+        let mut blocks: BTreeMap<u32, Arc<Block>> = BTreeMap::new();
+        for (bk, block, x) in built {
+            ext.data = (ext.data.0.max(x.data.0), ext.data.1.max(x.data.1));
+            ext.used = (ext.used.0.max(x.used.0), ext.used.1.max(x.used.1));
+            len += block.len();
+            blocks.insert(bk, Arc::new(block));
+        }
+        CellStore { blocks, len, touched: Vec::new(), overflow: false, ext: Mutex::new(Some(ext)), version: next_version() }
     }
 
     pub fn insert(&mut self, k: (u32, u32), v: Cell) -> Option<Cell> {
@@ -193,6 +317,7 @@ impl CellStore {
 
     /// Change every cell (all are logged as changed).
     pub fn for_each_mut(&mut self, mut f: impl FnMut(&(u32, u32), &mut Cell)) {
+        self.version = next_version();
         self.overflow = true;
         self.touched = Vec::new();
         *self.ext.lock().unwrap() = None;
@@ -217,16 +342,8 @@ impl CellStore {
             return x;
         }
         let mut x = Extents::default();
-        for ((r, c), cell) in self.iter() {
-            let blank = cell.is_blank();
-            if !blank {
-                x.data.0 = x.data.0.max(r + 1);
-                x.data.1 = x.data.1.max(c + 1);
-            }
-            if !blank || cell.style != 0 {
-                x.used.0 = x.used.0.max(r + 1);
-                x.used.1 = x.used.1.max(c + 1);
-            }
+        for (k, cell) in self.iter() {
+            x.cover(*k, cell);
         }
         *e = Some(x);
         x
@@ -293,5 +410,35 @@ mod tests {
         assert_eq!(s.data_extent(), (5001, 7));
         s.retain(|k, _| k.0 < 10);
         assert_eq!(s.len(), 10);
+    }
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::*;
+    use crate::value::Value;
+
+    /// Building in one go gives the same store as inserting cells one at a time, including out
+    /// of order, with duplicates, and the edges of the data and of the formatting.
+    #[test]
+    fn from_cells_matches_insert() {
+        let mut cells = Vec::new();
+        for i in 0..5000u32 {
+            let k = ((i * 7919) % 1500, i % 9);
+            cells.push((k, Cell { value: Value::Number(i as f64), ..Default::default() }));
+        }
+        cells.push(((9000, 20), Cell { style: 3, ..Default::default() }));
+        let mut one = CellStore::new();
+        for (k, c) in cells.clone() {
+            one.insert(k, c);
+        }
+        let all = CellStore::from_cells(cells);
+        assert_eq!(all.len(), one.len());
+        assert_eq!(all.data_extent(), one.data_extent());
+        assert_eq!(all.used_extent(), one.used_extent());
+        assert_eq!(all.used_extent(), (9001, 21));
+        for ((k, a), (j, b)) in all.iter().zip(one.iter()) {
+            assert_eq!((k, &a.value, a.style), (j, &b.value, b.style));
+        }
     }
 }

@@ -48,16 +48,17 @@ pub fn sheet_area(wb: &Workbook, si: usize, ignore_print_area: bool) -> Option<R
     }
     let (rows, cols) = sh.used_extent();
     let (mut r2, mut c2) = (rows as i64 - 1, cols as i64 - 1);
-    for ch in &sh.charts {
+    let places = sh.charts.iter().map(|c| (c.col, c.row, c.dx + c.w, c.dy + c.h)).chain(sh.slicers.iter().map(|s| (s.col, s.row, s.dx + s.w, s.dy + s.h)));
+    for (col, row, right, bottom) in places {
         // the cell holding the chart's bottom-right corner
-        let mut x = ch.dx + ch.w;
-        let mut c = ch.col;
+        let mut x = right;
+        let mut c = col;
         while x > sh.col_width(c) && c < 16383 {
             x -= sh.col_width(c).max(1.0);
             c += 1;
         }
-        let mut y = ch.dy + ch.h;
-        let mut r = ch.row;
+        let mut y = bottom;
+        let mut r = row;
         while y > sh.row_height(r) && r < 1_048_575 {
             y -= sh.row_height(r).max(1.0);
             r += 1;
@@ -116,7 +117,7 @@ fn border_width(b: BorderStyle) -> f32 {
     match b {
         BorderStyle::None => 0.0,
         BorderStyle::Hair => 0.25,
-        BorderStyle::Medium => 1.0,
+        BorderStyle::Medium | BorderStyle::MediumDashed | BorderStyle::MediumDashDot | BorderStyle::MediumDashDotDot | BorderStyle::SlantDashDot => 1.0,
         BorderStyle::Thick => 1.5,
         _ => 0.5,
     }
@@ -283,12 +284,53 @@ fn draw_cells(wb: &Workbook, si: usize, cb: &[u32], rb: &[u32], xs: &[f32], ys: 
         }
         Some((xs[ci], ys[ri], xs[ci + 1] - xs[ci], ys[ri + 1] - ys[ri], false))
     };
-    // fills
+    // fills (tables' styles under the cells' own)
+    let looks = crate::tables::Looks::new(wb, si);
+    // conditional formatting prints as it's shown
+    let cond = match (rb.first(), rb.last(), cb.first(), cb.last()) {
+        (Some(r1), Some(r2), Some(c1), Some(c2)) if !sh.cond_formats.is_empty() => crate::condfmt::evaluate(wb, si, Range::new(*r1, *c1, *r2, *c2)),
+        _ => Default::default(),
+    };
     for r in rb {
         for c in cb {
-            let st = wb.style(sh.style_id(*r, *c));
-            if let (Some(fill), Some((x, y, w, h, _))) = (st.fill, rect(*r, *c)) {
+            let st = looks.style(*r, *c, wb.style(sh.style_id(*r, *c)));
+            if let (Some(fill), Some((x, y, w, h, _))) = (cond.get(&(*r, *c)).and_then(|c| c.fill).or(st.fill), rect(*r, *c)) {
                 p.prims.push(Prim::Fill { x, y, w, h, color: fill });
+            }
+        }
+    }
+    for ((r, c), k) in &cond {
+        let Some((x, y, w, h, _)) = rect(*r, *c) else { continue };
+        if let Some(b) = &k.bar {
+            let (x, w, y, h) = (x + 1.5 * s, w - 3.0 * s, y + 1.5 * s, h - 3.0 * s);
+            let (from, len) = (x + w * b.from, w * (b.to - b.from));
+            // the fading is in strips
+            let n = if b.gradient { 24 } else { 1 };
+            for i in 0..n {
+                let k = if b.left { n - 1 - i } else { i } as f64 / n as f64;
+                let color = if b.gradient { crate::condfmt::lerp(b.color, 0xFFFFFF, k * 0.92) } else { b.color };
+                p.prims.push(Prim::Fill { x: from + len * i as f32 / n as f32, y, w: len / n as f32 + if n > 1 { 0.15 } else { 0.0 }, h, color });
+            }
+            if let Some(c) = b.border.filter(|_| len > 0.0) {
+                let d = format!("M {:.2} {:.2} L {:.2} {:.2} L {:.2} {:.2} L {:.2} {:.2} Z", from, y, from + len, y, from + len, y + h, from, y + h);
+                p.prims.push(Prim::Path { d, fill: None, stroke: Some(c), width: 0.5 * s });
+            }
+            if let Some((at, c)) = b.axis {
+                p.prims.push(Prim::Line { x1: x + w * at, y1: y - 1.5 * s, x2: x + w * at, y2: y + h + 1.5 * s, width: 0.4 * s, color: c });
+            }
+        }
+        if let Some(i) = k.icon {
+            let st = wb.style(sh.style_id(*r, *c));
+            let size = (st.font_size as f32 / 10.0 * s).min(h - 1.0);
+            let (ix, iy) = (x + 2.0 * s, match st.v_align {
+                VAlign::Top => y + 1.5 * s,
+                VAlign::Center => y + (h - size) / 2.0,
+                _ => y + h - size - 1.5 * s,
+            });
+            for (d, c) in [(&i.under, i.under_color), (&i.over, i.over_color)] {
+                if !d.is_empty() {
+                    p.prims.push(Prim::Path { d: map_path(d, &|a, b| (ix + a / 16.0 * size, iy + b / 16.0 * size)), fill: Some(c), stroke: None, width: 0.0 });
+                }
             }
         }
     }
@@ -308,15 +350,32 @@ fn draw_cells(wb: &Workbook, si: usize, cb: &[u32], rb: &[u32], xs: &[f32], ys: 
                 continue;
             }
             let Some((x, y, w, h, merged)) = rect(*r, *c) else { continue };
-            let st = wb.style(sh.style_id(*r, *c));
-            let fm = wb.display(si, *r, *c);
+            let st = looks.style(*r, *c, wb.style(sh.style_id(*r, *c)));
+            let cf = cond.get(&(*r, *c));
+            let mut st = std::borrow::Cow::Borrowed(&*st);
+            let mut fm = wb.display(si, *r, *c);
+            if let Some(k) = cf {
+                let st = st.to_mut();
+                st.bold |= k.bold;
+                st.italic |= k.italic;
+                st.strike |= k.strike;
+                if k.underline != Underline::None {
+                    st.underline = k.underline;
+                }
+                if let Some(n) = &k.num_fmt {
+                    fm = crate::numfmt::format_value(v, n);
+                }
+                if k.hide_value {
+                    continue;
+                }
+            }
             if fm.text.is_empty() {
                 continue;
             }
             let font = fonts::font_for(&st.font_name, st.bold, st.italic);
             let f = fonts::get(font);
             let size = (st.font_size as f32 / 10.0).max(1.0) * s;
-            let color = fm.color.or(st.font_color).unwrap_or(0x000000);
+            let color = cf.and_then(|k| k.font_color).or(fm.color).or(st.font_color).unwrap_or(0x000000);
             let pad = 2.0 * s;
             let indent = st.indent as f32 * 9.0 * PX * s;
             let numeric = matches!(v, Value::Number(_));
@@ -400,7 +459,16 @@ fn draw_cells(wb: &Workbook, si: usize, cb: &[u32], rb: &[u32], xs: &[f32], ys: 
     // borders
     for r in rb {
         for c in cb {
-            let st = wb.style(sh.style_id(*r, *c));
+            let st = looks.style(*r, *c, wb.style(sh.style_id(*r, *c)));
+            let mut st = std::borrow::Cow::Borrowed(&*st);
+            if let Some(k) = cond.get(&(*r, *c)).filter(|k| k.borders != <[Border; 4]>::default()) {
+                let st = st.to_mut();
+                for (a, b) in [&mut st.left, &mut st.right, &mut st.top, &mut st.bottom].into_iter().zip(k.borders) {
+                    if b.style != BorderStyle::None {
+                        *a = b;
+                    }
+                }
+            }
             if st.left.style == BorderStyle::None && st.right.style == BorderStyle::None && st.top.style == BorderStyle::None && st.bottom.style == BorderStyle::None {
                 continue;
             }
@@ -433,7 +501,7 @@ fn map_path(d: &str, f: &dyn Fn(f32, f32) -> (f32, f32)) -> String {
     let mut i = 0;
     while i < toks.len() {
         match toks[i] {
-            "M" | "L" | "Z" | "z" => {
+            "M" | "L" | "C" | "Z" | "z" => {
                 out.push_str(toks[i]);
                 out.push(' ');
                 i += 1;
@@ -457,13 +525,15 @@ fn map_path(d: &str, f: &dyn Fn(f32, f32) -> (f32, f32)) -> String {
 #[allow(clippy::too_many_arguments)]
 fn draw_charts(wb: &Workbook, si: usize, cb: &[u32], rb: &[u32], xs: &[f32], ys: &[f32], s: f32, p: &mut Page) {
     let sh = &wb.sheets[si];
-    for ch in &sh.charts {
-        // charts belong to the page that holds their top-left corner
-        let (Some(ci), Some(ri)) = (cb.iter().position(|c| *c == ch.col), rb.iter().position(|r| *r == ch.row)) else { continue };
-        let ox = xs[ci] + ch.dx * PX * s;
-        let oy = ys[ri] + ch.dy * PX * s;
+    let here = |col: u32, row: u32| Some((cb.iter().position(|c| *c == col)?, rb.iter().position(|r| *r == row)?));
+    // charts and slicers belong to the page that holds their top-left corner
+    let mut drawn: Vec<(usize, usize, f32, f32, chart::Drawing)> = sh.charts.iter().filter_map(|ch| here(ch.col, ch.row).map(|(c, r)| (c, r, ch.dx, ch.dy, chart::render(wb, ch, ch.w, ch.h, 1.0)))).collect();
+    let mut read = Default::default();
+    drawn.extend(sh.slicers.iter().filter_map(|x| here(x.col, x.row).map(|(c, r)| (c, r, x.dx, x.dy, crate::slicer::draw(wb, x, &crate::slicer::view(wb, x, &mut read), 1.0, false).0))));
+    for (ci, ri, dx, dy, d) in drawn {
+        let ox = xs[ci] + dx * PX * s;
+        let oy = ys[ri] + dy * PX * s;
         let k = PX * s;
-        let d = chart::render(wb, ch, ch.w, ch.h, 1.0);
         let tf = |x: f32, y: f32| (ox + x * k, oy + y * k);
         for path in &d.paths {
             p.prims.push(Prim::Path { d: map_path(&path.d, &tf), fill: path.fill, stroke: path.stroke, width: (path.width * k).max(0.25) });

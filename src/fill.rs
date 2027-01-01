@@ -255,6 +255,7 @@ pub fn autofill(wb: &mut Workbook, sheet: usize, src: Range, dst: Range, ctrl: b
         }
         return dst;
     };
+    crate::carry::spread(wb, sheet, src, dst);
     let vertical = matches!(dir, Dir::Down | Dir::Up);
     let lanes: Vec<u32> = if vertical { (src.c1..=src.c2).collect() } else { (src.r1..=src.r2).collect() };
     let len = if vertical { src.rows() } else { src.cols() } as i64;
@@ -318,36 +319,26 @@ pub fn autofill(wb: &mut Workbook, sheet: usize, src: Range, dst: Range, ctrl: b
     dst
 }
 
-/// Double-click on the fill handle: fill down as far as the adjacent column's data goes.
+/// Double-click on the fill handle: fill down to the last row the sheet has data in. It stops short
+/// of anything further down in the same columns (a total, say), but a column already filled in is
+/// filled again.
 pub fn auto_extent(wb: &Workbook, sheet: usize, src: Range) -> Option<Range> {
     let sh = &wb.sheets[sheet];
-    let probe = |c: u32| -> Option<u32> {
-        if sh.is_blank_at(src.r1, c) && sh.is_blank_at(src.r2, c) {
-            return None;
-        }
-        let mut r = src.r2;
-        while r + 1 < MAX_ROWS && !sh.is_blank_at(r + 1, c) {
+    let own = |c: u32| (src.c1..=src.c2).contains(&c);
+    let below = |r: u32| (src.c1..=src.c2).any(|c| !sh.is_blank_at(r, c));
+    let others = sh.cells.iter().filter(|((r, c), x)| !own(*c) && *r > src.r2 && !(x.value.is_empty() && x.formula.is_none())).map(|(k, _)| k.0);
+    let mut end = others.chain(sh.spill.keys().filter(|k| !own(k.1)).map(|k| k.0)).max().unwrap_or(0);
+    if src.r2 + 1 < MAX_ROWS && below(src.r2 + 1) {
+        // the block under it goes with it, however far the rest goes
+        let mut r = src.r2 + 1;
+        while r + 1 < MAX_ROWS && below(r + 1) {
             r += 1;
         }
-        Some(r)
-    };
-    let mut end = None;
-    if src.c1 > 0 {
-        end = probe(src.c1 - 1);
+        end = if end > src.r2 { end.min(r) } else { r };
+    } else if let Some(r) = (src.r2 + 1..=end).find(|r| below(*r)) {
+        end = r - 1;
     }
-    if end.map(|e| e <= src.r2).unwrap_or(true) && src.c2 + 1 < MAX_COLS {
-        end = probe(src.c2 + 1).or(end);
-    }
-    let end = end?;
-    // stop at the first non-blank cell already in the fill column
-    let mut stop = end;
-    for r in src.r2 + 1..=end {
-        if (src.c1..=src.c2).any(|c| !sh.is_blank_at(r, c)) {
-            stop = r - 1;
-            break;
-        }
-    }
-    if stop <= src.r2 { None } else { Some(Range::new(src.r1, src.c1, stop, src.c2)) }
+    (end > src.r2).then(|| Range::new(src.r1, src.c1, end, src.c2))
 }
 
 #[cfg(test)]
@@ -363,6 +354,28 @@ mod tests {
         wb.recalc();
         (len..len + n).map(|r| wb.display(0, r, 0).text).collect()
     }
+    #[test]
+    fn double_click_goes_to_the_last_row() {
+        let mut wb = Workbook::new();
+        // data in A1:A3 and A6:A9, a formula in C1
+        for r in [0, 1, 2, 5, 6, 7, 8] {
+            wb.set_input(0, r, 0, "5");
+        }
+        wb.set_input(0, 0, 2, "=A1*2");
+        let c1 = Range::cell(0, 2);
+        assert_eq!(auto_extent(&wb, 0, c1), Some(Range::new(0, 2, 8, 2)));
+        // not over a total further down
+        wb.set_input(0, 7, 2, "9");
+        assert_eq!(auto_extent(&wb, 0, c1), Some(Range::new(0, 2, 6, 2)));
+        // but a filled column is filled again
+        wb.set_input(0, 7, 2, "");
+        for r in 1..9 {
+            wb.set_input(0, r, 2, "1");
+        }
+        assert_eq!(auto_extent(&wb, 0, c1), Some(Range::new(0, 2, 8, 2)));
+        assert_eq!(auto_extent(&wb, 0, Range::cell(8, 2)), None);
+    }
+
     #[test]
     fn series() {
         assert_eq!(run(&["1", "2", "3"], 2, false), vec!["4", "5"]);

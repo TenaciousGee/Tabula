@@ -141,6 +141,8 @@ pub struct SeriesFmt {
     pub hidden: bool,
     /// Smoothed line (lines and scatter). None: straight.
     pub smooth: Option<bool>,
+    /// A scatter chart's points are joined by a line.
+    pub joined: bool,
 }
 
 impl SeriesFmt {
@@ -231,6 +233,9 @@ pub struct Chart {
     /// hasn't been changed in Tabula is saved back unaltered (only its data references and the
     /// values cached with them are brought up to date).
     pub origin: Origin,
+    /// Data given by defined names (such as Sales, or Budget!Sales for a sheet's own), and the
+    /// cells they stood for when last worked out. Series follow them as they grow.
+    pub named: Vec<(String, DataRef)>,
 }
 
 /// Original chart XML and the parts it links to (styles, colours, shapes, images).
@@ -283,6 +288,7 @@ impl Chart {
         c.origin = Origin(None);
         (c.col, c.row, c.dx, c.dy, c.w, c.h) = (0, 0, 0.0, 0.0, 0.0, 0.0);
         c.source = None;
+        c.named.clear();
         c.hidden_cats.clear();
         if c.auto_title {
             c.title.clear();
@@ -355,17 +361,21 @@ impl Default for Chart {
             show_hidden: false,
             blanks: Blanks::Gap,
             origin: Origin(None),
+            named: vec![],
         }
     }
 }
 
-pub const PALETTES: [[u32; 6]; 4] = [
+pub const PALETTES: [[u32; 6]; 5] = [
     [0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47],
     [0x2F5597, 0x4472C4, 0x8FAADC, 0x203864, 0x6E8FCC, 0xB4C7E7],
     [0x548235, 0x70AD47, 0xA9D18E, 0x375623, 0x8FBF6A, 0xC5E0B4],
     [0xC55A11, 0xED7D31, 0xF4B183, 0x843C0C, 0xF19A5B, 0xF8CBAD],
+    [0x156082, 0xE97132, 0x196B24, 0x0F9ED5, 0xA02B93, 0x4EA72E],
 ];
-pub const PALETTE_NAMES: [&str; 4] = ["Colourful", "Monochrome Blue", "Monochrome Green", "Monochrome Orange"];
+/// The colours of Excel's theme since 2023: what a new chart in a new workbook has.
+pub const OFFICE: u8 = 4;
+pub const PALETTE_NAMES: [&str; 5] = ["Colourful (2013 to 2022)", "Monochrome Blue", "Monochrome Green", "Monochrome Orange", "Colourful"];
 
 pub fn series_color(style: u8, i: usize) -> u32 {
     let p = &PALETTES[(style as usize) % PALETTES.len()];
@@ -731,7 +741,7 @@ pub fn text_w(s: &str, size: f32) -> f32 {
         * size
 }
 
-fn fit_text(s: &str, size: f32, max_w: f32) -> String {
+pub(crate) fn fit_text(s: &str, size: f32, max_w: f32) -> String {
     if text_w(s, size) <= max_w {
         return s.to_string();
     }
@@ -745,7 +755,7 @@ fn fit_text(s: &str, size: f32, max_w: f32) -> String {
     if out.is_empty() { String::new() } else { out + "…" }
 }
 
-fn rect_d(x: f32, y: f32, w: f32, h: f32) -> String {
+pub(crate) fn rect_d(x: f32, y: f32, w: f32, h: f32) -> String {
     format!("M {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} Z", x, y, x + w, y, x + w, y + h, x, y + h)
 }
 
@@ -1043,14 +1053,14 @@ fn render_inner(ch: &Chart, data: Vec<SeriesData>, w: f32, h: f32, zoom: f32) ->
     }
     let line_kind = matches!(ch.kind, ChartKind::Line | ChartKind::Scatter);
     let legend_items: Vec<(String, u32)> = if ch.kind.is_round() {
-        let s = &data[0];
+        let s = data.iter().max_by_key(|s| s.cats.len()).unwrap_or(&data[0]);
         s.cats.iter().enumerate().map(|(i, c)| (c.clone(), point_color(ch, 0, i))).collect()
     } else {
         data.iter().enumerate().map(|(i, s)| (s.name.clone(), if line_kind { line_of(ch, i) } else { fill_of(ch, i) })).collect()
     };
     layout_legend(&mut d, ch, &legend_items, &mut area, z, line_kind);
     match ch.kind {
-        ChartKind::Pie | ChartKind::Doughnut => draw_pie(&mut d, ch, &data[0], &area, z),
+        ChartKind::Pie | ChartKind::Doughnut => draw_round(&mut d, ch, &data, &area, z),
         ChartKind::Scatter => draw_scatter(&mut d, ch, &data, &area, fs, z),
         _ => draw_cartesian(&mut d, ch, &data, &area, fs, z),
     }
@@ -1139,16 +1149,27 @@ fn layout_legend(d: &mut Drawing, ch: &Chart, items: &[(String, u32)], area: &mu
     }
 }
 
-fn draw_pie(d: &mut Drawing, ch: &Chart, s: &SeriesData, a: &Area, z: f32) {
+/// A pie of the first series, or a doughnut with a ring for each, the first innermost.
+fn draw_round(d: &mut Drawing, ch: &Chart, data: &[SeriesData], a: &Area, z: f32) {
+    let r = (a.w.min(a.h) / 2.0 - 4.0).max(10.0);
+    if ch.kind != ChartKind::Doughnut {
+        return draw_ring(d, ch, 0, &data[0], a, (0.0, r), z);
+    }
+    let hole = r * 0.5;
+    let wide = (r - hole) / data.len() as f32;
+    for (si, s) in data.iter().enumerate() {
+        draw_ring(d, ch, si, s, a, (hole + wide * si as f32, hole + wide * (si + 1) as f32), z);
+    }
+}
+
+fn draw_ring(d: &mut Drawing, ch: &Chart, si: usize, s: &SeriesData, a: &Area, (inner, r): (f32, f32), z: f32) {
     let vals: Vec<f64> = s.vals.iter().map(|v| v.unwrap_or(0.0).abs()).collect();
     let total: f64 = vals.iter().sum();
     if total <= 0.0 {
         return;
     }
-    let r = (a.w.min(a.h) / 2.0 - 4.0).max(10.0);
     let (cx, cy) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
-    let inner = if ch.kind == ChartKind::Doughnut { r * 0.5 } else { 0.0 };
-    let f = ch.series.first().map(|s| s.fmt.clone()).unwrap_or_default();
+    let f = ch.series.get(si).map(|s| s.fmt.clone()).unwrap_or_default();
     let edge = f.line.unwrap_or(0xFFFFFF);
     let ew = f.width.map(|w| pt(w, z)).unwrap_or(1.0);
     let (lfs, lcol, lbold) = label_style(ch, z);
@@ -1166,9 +1187,9 @@ fn draw_pie(d: &mut Drawing, ch: &Chart, s: &SeriesData, a: &Area, z: f32) {
         } else {
             pts.insert(0, (cx, cy));
         }
-        d.paths.push(PathPrim { d: poly_d(&pts, true), fill: Some(point_color(ch, 0, i)), stroke: Some(edge), width: ew });
-        d.hits.push(Hit { el: Element::Series(0), point: Some(i), shape: Shape::Wedge { cx, cy, r0: inner, r1: r, a0: ang, a1: ang + sweep } });
-        if labels_on(ch, 0) {
+        d.paths.push(PathPrim { d: poly_d(&pts, true), fill: Some(point_color(ch, si, i)), stroke: Some(edge), width: ew });
+        d.hits.push(Hit { el: Element::Series(si), point: Some(i), shape: Shape::Wedge { cx, cy, r0: inner, r1: r, a0: ang, a1: ang + sweep } });
+        if labels_on(ch, si) {
             let mid = ang + sweep / 2.0;
             let lr = if inner > 0.0 { (r + inner) / 2.0 } else { r * 0.65 };
             let (lx, ly) = (cx + lr * mid.sin(), cy - lr * mid.cos());
@@ -1252,7 +1273,18 @@ fn draw_scatter(d: &mut Drawing, ch: &Chart, data: &[SeriesData], a: &Area, _fs:
         let mut m = String::new();
         let fill = fill_of(ch, si);
         let line = line_of(ch, si);
-        for (x, y) in s {
+        let f = ch.series.get(si).map(|s| s.fmt.clone()).unwrap_or_default();
+        if f.joined && s.len() > 1 {
+            let at: Vec<(f32, f32)> = s.iter().map(|(x, y)| (mx(*x), my(*y))).collect();
+            let dd = if f.smooth == Some(true) { smooth_d(&at) } else { poly_d(&at, false) };
+            for w in at.windows(2) {
+                d.hits.push(Hit { el: Element::Series(si), point: None, shape: Shape::Seg(w[0].0, w[0].1, w[1].0, w[1].1) });
+            }
+            d.lines.push((Element::Series(si), dd.clone()));
+            d.paths.push(PathPrim { d: dd, fill: None, stroke: Some(line), width: f.width.map(|w| pt(w, z)).unwrap_or(2.25 * z) });
+        }
+        let bare = f.joined && f.markers == Some(false);
+        for (x, y) in s.iter().filter(|_| !bare) {
             m.push_str(&marker_d(mx(*x), my(*y), 3.5 * z));
             d.hit_rect(Element::Series(si), None, mx(*x) - 5.0, my(*y) - 5.0, 10.0, 10.0);
         }
@@ -1702,6 +1734,7 @@ pub fn apply_prop(ch: &mut Chart, el: Element, key: &str, value: &str, default_s
                 "s-line" => s.fmt.line = parse_colour(value)?,
                 "s-width" => s.fmt.width = parse_opt_num(value)?.map(|n| (n as f32).clamp(0.25, 20.0)),
                 "s-markers" => s.fmt.markers = Some(parse_bool(value)),
+                "s-joined" => s.fmt.joined = parse_bool(value),
                 "s-smooth" => s.fmt.smooth = Some(parse_bool(value)),
                 "s-labels" => s.fmt.labels = Some(parse_bool(value)),
                 "s-shown" => s.fmt.hidden = !parse_bool(value),
@@ -2005,5 +2038,26 @@ mod tests {
                 assert!(d.paths.len() > 2, "{:?} {:?}", kind, g);
             }
         }
+    }
+
+    /// A doughnut has a ring for each series, from the inside out.
+    #[test]
+    fn doughnut_rings() {
+        let mut wb = Workbook::new();
+        for (r, row) in [["a", "1", "3"], ["b", "3", "1"]].iter().enumerate() {
+            for (c, t) in row.iter().enumerate() {
+                wb.set_input(0, r as u32, c as u32, t);
+            }
+        }
+        let s = |c| Series { cats: DataRef::parse("Sheet1!$A$1:$A$2"), vals: Some(DataRef::new("Sheet1", Range::new(0, c, 1, c))), ..Default::default() };
+        let ch = Chart { kind: ChartKind::Doughnut, series: vec![s(1), s(2)], legend: LegendPos::None, show_title: false, ..Default::default() };
+        let d = render(&wb, &ch, 300.0, 300.0, 1.0);
+        let rings: Vec<(Element, Option<usize>, f32, f32, f32)> = d.hits.iter().filter_map(|h| if let Shape::Wedge { r0, r1, a0, a1, .. } = h.shape { Some((h.el, h.point, r0, r1, a1 - a0)) } else { None }).collect();
+        assert_eq!(rings.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(Element::Series(0), Some(0)), (Element::Series(0), Some(1)), (Element::Series(1), Some(0)), (Element::Series(1), Some(1))]);
+        assert!(rings[0].3 == rings[2].2 && rings[2].3 > rings[2].2);
+        assert!((rings[0].4 - rings[3].4).abs() < 1e-4 && rings[1].4 > rings[0].4);
+        // a pie shows the first series only
+        let d = render(&wb, &Chart { kind: ChartKind::Pie, ..ch }, 300.0, 300.0, 1.0);
+        assert!(d.hits.iter().all(|h| h.el != Element::Series(1)));
     }
 }

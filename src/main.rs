@@ -1,4 +1,7 @@
-//! Tabula — a fast, focused spreadsheet for accountants. Rust + Slint.
+// Copyright (C) 2026-2027 Gary Belcher
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Tabula: a fast, focused spreadsheet for accountants. Rust + Slint.
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -22,6 +25,9 @@ fn tabula_desktop() -> app::settings::Desktop {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // formulas calculated on demand (OFFSET, INDIRECT chains) can nest deeply: give the
+    // calculation threads room
+    let _ = rayon::ThreadPoolBuilder::new().stack_size(tabula::calcprogress::STACK).build_global();
     let ui = AppWindow::new()?;
     // the window's app id matches the installed tabula.desktop, so desktops (KDE, GNOME) show
     // Tabula's icon on the title bar and task bar rather than a generic one
@@ -29,11 +35,16 @@ fn main() -> Result<(), slint::PlatformError> {
     let wb = tabula::workbook::Workbook::new();
     // a file given on the command line (opened from the desktop) loads in the background
     let arg = std::env::args().nth(1).map(std::path::PathBuf::from);
-    let mut startup = arg.filter(|p| p.exists()).map(|p| (p.clone(), app::jobs::spawn_open(p)));
+    let mut startup = arg.filter(|p| p.exists()).map(|p| (p.clone(), app::jobs::spawn_open(p, None)));
     let app = Rc::new(RefCell::new(App::new(&ui, wb)));
     // theme: from Settings, following the desktop's light/dark choice and accent colour
     {
         let mut a = app.borrow_mut();
+        if a.settings.new_top {
+            a.wb = a.new_workbook();
+        }
+        ui.global::<State>().set_dashes_h(app::render::dash_images(false));
+        ui.global::<State>().set_dashes_v(app::render::dash_images(true));
         a.desktop = tabula_desktop();
         a.apply_theme();
         a.push_qat();
@@ -79,6 +90,10 @@ fn main() -> Result<(), slint::PlatformError> {
 
     api.on_command(with!(a, move |cmd| {
         if let Ok(mut a) = a.try_borrow_mut() {
+            if a.calculating() {
+                // editing waits for a long recalculation (Esc stops it)
+                return;
+            }
             a.command(&cmd);
         }
     }));
@@ -107,6 +122,34 @@ fn main() -> Result<(), slint::PlatformError> {
             a.chart_resize(i, gx, gy, gw, gh);
         }
     }));
+    api.on_slicer_press(with!(a, move |i, x, y, ctrl, shift| a.try_borrow_mut().is_ok_and(|mut a| !a.calculating() && a.slicer_press(i, x, y, ctrl, shift))));
+    api.on_slicer_drag(with!(a, move |x, y| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.slicer_drag(x, y);
+        }
+    }));
+    api.on_slicer_release(with!(a, move || {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.slicer_release();
+        }
+    }));
+    api.on_slicer_scroll(with!(a, move |i, dx, dy, ctrl, shift| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            if ctrl || !a.slicer_scroll(i, if dy != 0.0 { dy } else { dx }) {
+                a.grid_scroll(dx, dy, ctrl, shift);
+            }
+        }
+    }));
+    api.on_slicer_move(with!(a, move |i, dx, dy| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.slicer_place(i, dx, dy, 0.0, 0.0);
+        }
+    }));
+    api.on_slicer_resize(with!(a, move |i, gx, gy, gw, gh| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.slicer_place(i, gx, gy, gw, gh);
+        }
+    }));
     api.on_pivot_check(with!(a, move |col, on| {
         if let Ok(mut a) = a.try_borrow_mut() {
             a.pivot_check(col, on);
@@ -124,16 +167,33 @@ fn main() -> Result<(), slint::PlatformError> {
             a.pf_toggle(i);
         }
     }));
+    dlg.on_pvb_unit(with!(a, move |i| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.pivot_unit(i);
+        }
+    }));
+    dlg.on_pvl_agg(with!(a, move |i| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.pivot_sub(i);
+        }
+    }));
     api.on_menu_cmd(with!(a, move |cmd| {
         if let Ok(mut a) = a.try_borrow_mut() {
-            if let Some(p) = cmd.strip_prefix("palette-") {
-                let _ = p;
+            if a.calculating() {
+                return;
             }
             a.command(&cmd);
         }
     }));
     api.on_key(with!(a, move |e| {
         let Ok(mut a) = a.try_borrow_mut() else { return false };
+        if a.calculating() {
+            if e.text.as_str() == "\u{1b}" {
+                a.cancel_calc();
+                a.refresh();
+            }
+            return true;
+        }
         let handled = a.on_key(&e.text, mods(&e));
         handled
     }));
@@ -143,6 +203,9 @@ fn main() -> Result<(), slint::PlatformError> {
     }));
     api.on_edit_key(with!(a, move |e| {
         let Ok(mut a) = a.try_borrow_mut() else { return false };
+        if a.calculating() {
+            return true;
+        }
         a.on_edit_key(&e.text, mods(&e))
     }));
     api.on_edit_changed(with!(a, move |_t| {
@@ -218,9 +281,19 @@ fn main() -> Result<(), slint::PlatformError> {
             Err(_) => 0,
         }
     }));
+    dlg.on_pw_toggle(with!(a, move |i| {
+        if let Ok(a) = a.try_borrow() {
+            a.protect_toggle(i.max(0) as usize);
+        }
+    }));
     dlg.on_tc_ruler(with!(a, move |pos, kind| {
         if let Ok(mut a) = a.try_borrow_mut() {
             a.tc_ruler(pos.max(0) as usize, &kind);
+        }
+    }));
+    ui.global::<Dtl>().on_fs_edited(with!(a, move |i, t| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.fix_edited(i.max(0) as usize, &t);
         }
     }));
     dlg.on_tc_col_click(with!(a, move |i| {
@@ -228,20 +301,29 @@ fn main() -> Result<(), slint::PlatformError> {
             a.tc_col_click(i.max(0) as usize);
         }
     }));
-    api.on_tab_click(with!(a, move |i, _, _| {
+    api.on_tab_click(with!(a, move |i, shift, ctrl| {
         if let Ok(mut a) = a.try_borrow_mut() {
-            if a.edit.is_some() {
-                // switching sheets while pointing in a formula keeps the edit (cross-sheet references)
-                let text = a.edit_text();
-                if !text.starts_with('=') {
-                    a.commit_edit(0, 0, false);
-                }
-            }
-            let idx = i as usize;
-            if idx < a.wb.sheets.len() {
-                a.wb.active = idx;
-            }
-            a.refresh();
+            a.tab_click(i.max(0) as usize, shift, ctrl);
+        }
+    }));
+    api.on_edit_moved(with!(a, move || {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.update_hints();
+        }
+    }));
+    api.on_hint_use(with!(a, move |i| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.hint_use(i.max(0) as usize);
+        }
+    }));
+    dlg.on_fn_filter(with!(a, move || {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.fn_filter();
+        }
+    }));
+    dlg.on_fn_show(with!(a, move || {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.fn_show();
         }
     }));
     api.on_tab_rename(with!(a, move |i, name| {
@@ -254,7 +336,7 @@ fn main() -> Result<(), slint::PlatformError> {
     api.on_tab_double(|_| {});
     api.on_tab_menu(with!(a, move |i, x, y| {
         if let Ok(mut a) = a.try_borrow_mut() {
-            a.tab_menu_index = i as usize;
+            a.tab_menu(i.max(0) as usize);
             a.open_menu("tab", x, y - 200.0);
         }
     }));
@@ -263,9 +345,17 @@ fn main() -> Result<(), slint::PlatformError> {
             a.begin_edit_at(app::EditMode::Edit, None, true);
         }
     }));
+    api.on_start_bar_edit_here(with!(a, move || {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            if a.calculating() {
+                return;
+            }
+            a.begin_edit_keep_caret();
+        }
+    }));
     api.on_name_box(with!(a, move |t| {
         if let Ok(mut a) = a.try_borrow_mut() {
-            a.goto_ref(&t);
+            a.name_box(&t);
             a.focus_grid();
         }
     }));
@@ -280,6 +370,9 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }));
     api.on_set_numfmt(|_| {});
+    let pal = ui.global::<Pal>();
+    pal.on_parse(|s| app::rgb(app::styles_ui::parse_colour(&s).unwrap_or(0xFFFFFF)));
+    pal.on_valid(|s| app::styles_ui::parse_colour(&s).is_some());
     api.on_pick_color(with!(a, move |target, c| {
         if let Ok(mut a) = a.try_borrow_mut() {
             a.pick_color(&target, c);
@@ -311,6 +404,21 @@ fn main() -> Result<(), slint::PlatformError> {
             a.open_menu(&kind, x, y);
         }
     }));
+    api.on_open_fly(with!(a, move |kind, left, right, y| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.open_fly(&kind, left, right, y);
+        }
+    }));
+    dlg.on_cond_range(with!(a, move |i, t| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.cond_range(i, &t);
+        }
+    }));
+    dlg.on_cond_stop(with!(a, move |i, on| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            a.cond_stop(i, on);
+        }
+    }));
     api.on_open_palette(with!(a, move |t, x, y| {
         if let Ok(mut a) = a.try_borrow_mut() {
             a.open_palette(&t, x, y);
@@ -336,11 +444,6 @@ fn main() -> Result<(), slint::PlatformError> {
             a.dd_toggle(i as usize);
         }
     }));
-    dlg.on_fn_search_changed(with!(a, move |t| {
-        if let Ok(mut a) = a.try_borrow_mut() {
-            a.fn_search(&t);
-        }
-    }));
     dlg.on_palette_pick(|_, _| {});
     dlg.on_fd_activate(with!(a, move |i| {
         if let Ok(mut a) = a.try_borrow_mut() {
@@ -359,6 +462,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // close request: prompt to save
     ui.window().on_close_requested(with!(a, move || {
         if let Ok(mut a) = a.try_borrow_mut() {
+            // the results of a recalculation still running belong in the workbook first
+            a.wait_calc();
             if a.saving() {
                 // closing now would leave a half-written file: close when the save is done
                 a.after_save = Some(app::Pending::Exit);
@@ -386,20 +491,48 @@ fn main() -> Result<(), slint::PlatformError> {
         let a = app.clone();
         job_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(80), move || {
             if let Ok(mut a) = a.try_borrow_mut() {
+                if a.calc.is_some() {
+                    a.poll_calc();
+                }
                 if a.job.is_some() {
                     a.poll_job();
                 }
             }
         });
     }
+    // sheets sent from other windows
+    let window_timer = slint::Timer::default();
+    {
+        let a = app.clone();
+        window_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.poll_windows();
+            }
+        });
+    }
+    // Auto Save: is it time?
+    let save_timer = slint::Timer::default();
+    {
+        let a = app.clone();
+        save_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(3), move || {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.autosave_tick();
+            }
+        });
+    }
     // maximised, or where it was when last closed (Options > Start-up)
     app.borrow().place_window();
-    let Some((path, handle)) = startup else { return ui.run() };
+    let Some((path, handle)) = startup else {
+        let r = ui.run();
+        app::sheets_ui::unpublish();
+        return r;
+    };
 
     // a large file: show a small loading window until it's ready, then the main window
     let splash = SplashWindow::new()?;
     splash.set_file_name(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
     splash.set_dark(app.borrow().effective_dark());
+    splash.set_font(app.borrow().settings.font_family().into());
     splash.show()?;
     let splash_timer = slint::Timer::default();
     {
@@ -417,7 +550,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 centred += 1;
             }
             if !pending.as_ref().is_some_and(|(_, h)| h.is_finished()) {
-                sp.set_progress(tabula::progress::fraction());
+                match tabula::calcprogress::status() {
+                    Some((text, f)) => {
+                        sp.set_detail(if tabula::calcprogress::preparing() { format!("{}…", text) } else { format!("{}: {}%", text, (f * 100.0).round()) }.into());
+                        sp.set_progress(f);
+                    }
+                    None => sp.set_progress(tabula::progress::fraction()),
+                }
                 return;
             }
             let Some((p, h)) = pending.take() else { return };
@@ -440,6 +579,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     slint::run_event_loop()?;
+    app::sheets_ui::unpublish();
     ui.hide()
 }
 

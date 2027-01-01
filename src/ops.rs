@@ -20,6 +20,10 @@ pub struct Clip {
     pub col_widths: Vec<Option<f32>>,
     pub cut: bool,
     pub text: String,
+    /// The cells selected, when `range` is only the part of whole rows or columns in use.
+    pub full: Range,
+    /// validation, conditional formatting, notes and merged areas
+    pub extras: crate::carry::Extras,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,6 +38,7 @@ pub enum PasteWhat {
     AllExceptBorders,
     ColumnWidths,
     Negative,
+    Validation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,13 +64,35 @@ impl Default for PasteOpts {
     }
 }
 
+impl Clip {
+    /// The cells copied are now further down or along.
+    pub fn moved_by(&mut self, rows: u32, cols: u32) {
+        for g in [&mut self.range, &mut self.full] {
+            g.r1 += rows;
+            g.r2 = (g.r2 + rows).min(MAX_ROWS - 1);
+            g.c1 += cols;
+            g.c2 = (g.c2 + cols).min(MAX_COLS - 1);
+        }
+        self.extras.moved_by(rows, cols);
+    }
+}
+
 pub fn copy(wb: &Workbook, sheet: usize, range: Range, cut: bool) -> Clip {
     let sh = &wb.sheets[sheet];
+    let full_range = range;
     // clamp whole-row/column selections to the used area
     let (ur, uc) = sh.used_extent();
-    let r = Range::new(range.r1, range.c1, range.r2.min(ur.max(range.r1 + 1) - 1).max(range.r1), range.c2.min(uc.max(range.c1 + 1) - 1).max(range.c1));
+    let big = range.rows() as u64 * range.cols() as u64 > 2_000_000;
+    let mut r = range;
+    if big || range.is_full_cols() {
+        r.r2 = range.r2.min(ur.max(range.r1 + 1) - 1).max(range.r1);
+    }
+    if big || range.is_full_rows() {
+        r.c2 = range.c2.min(uc.max(range.c1 + 1) - 1).max(range.c1);
+    }
     let mut cells = Vec::with_capacity((r.rows() * r.cols()) as usize);
     let mut text = String::new();
+    let mut taken = vec![];
     for rr in r.r1..=r.r2 {
         if sh.row_hidden(rr) && !cut {
             // Excel copies hidden rows too, except filtered ones
@@ -73,6 +100,7 @@ pub fn copy(wb: &Workbook, sheet: usize, range: Range, cut: bool) -> Clip {
                 continue;
             }
         }
+        taken.push(rr);
         let mut line = Vec::new();
         for cc in r.c1..=r.c2 {
             let mut cell = sh.get(rr, cc).cloned();
@@ -82,6 +110,11 @@ pub fn copy(wb: &Workbook, sheet: usize, range: Range, cut: bool) -> Clip {
             if let Some(c) = cell.as_mut() {
                 if c.style == 0 {
                     c.style = sh.style_id(rr, cc);
+                }
+                // a formula that protection hides is copied as its value
+                if crate::protect::formula_hidden(wb, sheet, rr, cc) {
+                    c.formula = None;
+                    c.ast = None;
                 }
             }
             cells.push(cell);
@@ -93,7 +126,10 @@ pub fn copy(wb: &Workbook, sheet: usize, range: Range, cut: bool) -> Clip {
     let rows = cells.len() as u32 / r.cols();
     let range = Range::new(r.r1, r.c1, r.r1 + rows.max(1) - 1, r.c2);
     let col_widths = (r.c1..=r.c2).map(|c| sh.col_widths.get(&c).copied()).collect();
-    Clip { src_sheet: sheet, range, cells, col_widths, cut, text }
+    let gaps = taken.len() as u32 != r.rows();
+    let full = if gaps { Range { c2: full_range.c2, ..range } } else { full_range };
+    let extras = crate::carry::take(sh, if gaps { Range { r2: r.r2, ..full_range } } else { full }, gaps.then_some(&taken));
+    Clip { src_sheet: sheet, range, cells, col_widths, cut, text, full, extras }
 }
 
 fn apply_op(op: PasteOp, old: &Value, new: &Value) -> Value {
@@ -115,15 +151,26 @@ fn apply_op(op: PasteOp, old: &Value, new: &Value) -> Value {
 pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opts: PasteOpts) -> Range {
     let (cr, cc) = (clip.range.rows(), clip.range.cols());
     let (pr, pc) = if opts.transpose { (cc, cr) } else { (cr, cc) };
+    // the size of what was selected, which may be whole rows or columns
+    let (sr, sc) = if opts.transpose { (clip.full.cols(), clip.full.rows()) } else { (clip.full.rows(), clip.full.cols()) };
     // tile when destination selection is an exact multiple
-    let (tr, tc) = if dest.rows() % pr == 0 && dest.cols() % pc == 0 && (dest.rows() > pr || dest.cols() > pc) && !clip.cut {
-        (dest.rows() / pr, dest.cols() / pc)
+    let (tr, tc) = if dest.rows() % sr == 0 && dest.cols() % sc == 0 && (dest.rows() > sr || dest.cols() > sc) && !clip.cut {
+        (dest.rows() / sr, dest.cols() / sc)
     } else {
         (1, 1)
     };
-    let out = Range::new(dest.r1, dest.c1, (dest.r1 + pr * tr - 1).min(MAX_ROWS - 1), (dest.c1 + pc * tc - 1).min(MAX_COLS - 1));
+    let out = Range::new(dest.r1, dest.c1, (dest.r1 + sr * (tr - 1) + pr - 1).min(MAX_ROWS - 1), (dest.c1 + sc * (tc - 1) + pc - 1).min(MAX_COLS - 1));
+    let all = Range::new(dest.r1, dest.c1, (dest.r1 + sr * tr - 1).min(MAX_ROWS - 1), (dest.c1 + sc * tc - 1).min(MAX_COLS - 1));
     let src_sheet_name = wb.sheets[clip.src_sheet].name.clone();
     if clip.cut && opts.what == PasteWhat::All {
+        // tables wholly inside go along
+        let src = std::mem::take(&mut wb.sheets[clip.src_sheet].tables);
+        let (go, stay): (Vec<_>, Vec<_>) = src.into_iter().partition(|t| clip.range.contains(t.range.r1, t.range.c1) && clip.range.contains(t.range.r2, t.range.c2));
+        wb.sheets[clip.src_sheet].tables = stay;
+        for mut t in go {
+            t.shift(dest.r1 as i64 - clip.range.r1 as i64, dest.c1 as i64 - clip.range.c1 as i64);
+            wb.sheets[dest_sheet].tables.push(t);
+        }
         // clear source first (handles overlapping moves)
         let sh = &mut wb.sheets[clip.src_sheet];
         for r in clip.range.r1..=clip.range.r2 {
@@ -131,6 +178,12 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
                 sh.cells.remove(&(r, c));
             }
         }
+        crate::carry::clear(sh, clip.full);
+    }
+    let origin = (dest.r1, dest.c1);
+    if opts.what == PasteWhat::Validation {
+        crate::carry::put(wb, dest_sheet, all, origin, (sr, sc), &clip.extras, crate::carry::Which::Validation, opts.transpose, None);
+        return out;
     }
     if opts.what == PasteWhat::ColumnWidths {
         for j in 0..pc {
@@ -146,8 +199,8 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
                 for j in 0..cc {
                     let src = &clip.cells[(i * cc + j) as usize];
                     let (oi, oj) = if opts.transpose { (j, i) } else { (i, j) };
-                    let r = dest.r1 + ti * pr + oi;
-                    let c = dest.c1 + tj * pc + oj;
+                    let r = dest.r1 + ti * sr + oi;
+                    let c = dest.c1 + tj * sc + oj;
                     if r >= MAX_ROWS || c >= MAX_COLS {
                         continue;
                     }
@@ -210,7 +263,7 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
                         PasteWhat::Formats => {
                             new.style = src_cell.style;
                         }
-                        PasteWhat::ColumnWidths => {}
+                        PasteWhat::ColumnWidths | PasteWhat::Validation => {}
                     }
                     new.ast = new.formula.as_ref().and_then(|f| crate::formula::parse(f).ok().map(Arc::new));
                     let sh = &mut wb.sheets[dest_sheet];
@@ -228,6 +281,31 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
         let dest_name = wb.sheets[dest_sheet].name.clone();
         let (dr, dc) = (dest.r1 as i64 - clip.range.r1 as i64, dest.c1 as i64 - clip.range.c1 as i64);
         let moved = clip.range;
+        crate::names::rewrite(wb, true, &|f| {
+            crate::formula::parser::rewrite_refs(f, |rt| {
+                let mut n = rt.clone();
+                if rt.sheet.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&src_sheet_name)) && !rt.invalid && moved.contains(rt.r1, rt.c1) && moved.contains(rt.r2, rt.c2) {
+                    let m = |v: u32, d: i64| (v as i64 + d) as u32;
+                    (n.r1, n.r2, n.c1, n.c2) = (m(rt.r1, dr), m(rt.r2, dr), m(rt.c1, dc), m(rt.c2, dc));
+                    n.sheet = Some(dest_name.clone());
+                }
+                n
+            })
+        });
+        wb.rewrite_rules(&|own, f| {
+            crate::formula::parser::rewrite_refs(f, |rt| {
+                let mut n = rt.clone();
+                // (only fixed references: the others follow the cells the rule is on)
+                if rt.sheet.as_deref().unwrap_or(own).eq_ignore_ascii_case(&src_sheet_name) && rt.abs == [true; 4] && !rt.invalid && moved.contains(rt.r1, rt.c1) && moved.contains(rt.r2, rt.c2) {
+                    let m = |v: u32, d: i64| (v as i64 + d) as u32;
+                    (n.r1, n.r2, n.c1, n.c2) = (m(rt.r1, dr), m(rt.r2, dr), m(rt.c1, dc), m(rt.c2, dc));
+                    if rt.sheet.is_some() || dest_sheet != clip.src_sheet {
+                        n.sheet = Some(dest_name.clone());
+                    }
+                }
+                n
+            })
+        });
         for si in 0..wb.sheets.len() {
             let own = wb.sheets[si].name.clone();
             let keys: Vec<(u32, u32)> = wb.sheets[si].cells.iter().filter(|(_, c)| c.formula.is_some()).map(|(k, _)| *k).collect();
@@ -255,7 +333,45 @@ pub fn paste(wb: &mut Workbook, clip: &Clip, dest_sheet: usize, dest: Range, opt
             }
         }
     }
+    let which = match opts.what {
+        PasteWhat::All | PasteWhat::AllExceptBorders => Some(crate::carry::Which::All),
+        PasteWhat::Formats | PasteWhat::ValuesAndFormats => Some(crate::carry::Which::Formats),
+        _ => None,
+    };
+    if let Some(w) = which {
+        let from = (clip.cut && opts.what == PasteWhat::All).then_some(crate::carry::Move { from: clip.full, from_sheet: &src_sheet_name });
+        crate::carry::put(wb, dest_sheet, all, origin, (sr, sc), &clip.extras, w, opts.transpose, from);
+    }
     out
+}
+
+/// A rule's formulas are written for its first cell. If that's about to be deleted, they're put as
+/// the first cell that stays would have them.
+fn reanchor_rules(sh: &mut Sheet, axis: Axis, at: u32, n: u32) {
+    let first_left = |ranges: &[Range]| {
+        ranges.iter().find_map(|g| {
+            let (a, b) = if axis == Axis::Rows { (g.r1, g.r2) } else { (g.c1, g.c2) };
+            let a = if (at..at + n).contains(&a) { at + n } else { a };
+            (a <= b).then(|| if axis == Axis::Rows { (a, g.c1) } else { (g.r1, a) })
+        })
+    };
+    let shifted = |f: &mut String, was: Range, now: (u32, u32)| {
+        if let Some(x) = f.strip_prefix('=') {
+            *f = format!("={}", refs::shift_formula(x, now.0 as i64 - was.r1 as i64, now.1 as i64 - was.c1 as i64));
+        }
+    };
+    for v in &mut sh.validations {
+        if let (Some(was), Some(now)) = (v.ranges.first().copied(), first_left(&v.ranges)) {
+            shifted(&mut v.f1, was, now);
+            shifted(&mut v.f2, was, now);
+        }
+    }
+    for cf in &mut sh.cond_formats {
+        let was = cf.range;
+        if let Some(now) = first_left(&[was]) {
+            cf.rule.map_formulas(&|x| refs::shift_formula(x, now.0 as i64 - was.r1 as i64, now.1 as i64 - was.c1 as i64));
+        }
+    }
 }
 
 /// Paste plain text (from another application): tab-separated rows.
@@ -479,6 +595,7 @@ pub fn set_borders(wb: &mut Workbook, sheet: usize, r: Range, which: &str, style
 /// Ctrl+D / Ctrl+R
 pub fn fill(wb: &mut Workbook, sheet: usize, r: Range, down: bool) {
     let r = Range::new(r.r1, r.c1, r.r2.min(r.r1 + 1_000_000), r.c2.min(r.c1 + 16_384));
+    crate::carry::spread(wb, sheet, if down { Range { r2: r.r1, ..r } } else { Range { c2: r.c1, ..r } }, r);
     if down {
         let src_r = r.r1;
         for c in r.c1..=r.c2 {
@@ -599,7 +716,9 @@ pub fn sort_range(wb: &mut Workbook, sheet: usize, range: Range, keys: &[SortKey
 
 /// Region to sort/filter for a selection: the selection itself if multi-cell, else current region.
 pub fn data_region(sh: &Sheet, sel: Range) -> Range {
-    if sel.rows() == 1 && sel.cols() == 1 {
+    if let Some(t) = sh.table_at(sel.r1, sel.c1).filter(|_| sel.rows() == 1 && sel.cols() == 1) {
+        t.without_totals()
+    } else if sel.rows() == 1 && sel.cols() == 1 {
         sh.current_region(sel.r1, sel.c1)
     } else if sel.is_full_cols() || sel.is_full_rows() {
         let (ur, uc) = sh.used_extent();
@@ -616,6 +735,9 @@ pub fn guess_header(wb: &Workbook, sheet: usize, r: Range) -> bool {
         return false;
     }
     let sh = &wb.sheets[sheet];
+    if let Some(t) = sh.table_at(r.r1, r.c1) {
+        return t.header && t.range.r1 == r.r1;
+    }
     let mut text_first = 0;
     let mut differs = false;
     for c in r.c1..=r.c2 {
@@ -640,9 +762,16 @@ pub fn guess_header(wb: &Workbook, sheet: usize, r: Range) -> bool {
 
 pub fn toggle_autofilter(wb: &mut Workbook, sheet: usize, sel: Range) -> bool {
     let sh = &mut wb.sheets[sheet];
+    // in a table, its own filter buttons
+    if let Some(t) = sh.tables.iter_mut().find(|t| t.range.contains(sel.r1, sel.c1)) {
+        let on = t.filter.is_none() && t.header;
+        t.filter = on.then(|| AutoFilter { range: t.without_totals(), filters: HashMap::new() });
+        apply_filters(wb, sheet);
+        return on;
+    }
     if sh.autofilter.is_some() {
         sh.autofilter = None;
-        sh.filtered_rows.clear();
+        apply_filters(wb, sheet);
         return false;
     }
     let reg = data_region(sh, sel);
@@ -650,8 +779,23 @@ pub fn toggle_autofilter(wb: &mut Workbook, sheet: usize, sel: Range) -> bool {
     true
 }
 
-fn filter_key(wb: &Workbook, sheet: usize, r: u32, c: u32) -> String {
+pub fn filter_key(wb: &Workbook, sheet: usize, r: u32, c: u32) -> String {
     wb.display(sheet, r, c).text.trim().to_lowercase()
+}
+
+/// Whether a filter on column `c` lets row `r` show.
+pub fn filter_passes(wb: &Workbook, sheet: usize, r: u32, c: u32, f: &ColFilter) -> bool {
+    let is = |x: &(String, String)| custom_match(&x.0, &x.1, &wb.sheets[sheet].value(r, c), wb.display(sheet, r, c).text.trim());
+    match f {
+        ColFilter::Values(set) | ColFilter::Kept { keys: set, .. } => set.contains(&filter_key(wb, sheet, r, c)),
+        ColFilter::Custom { op, value } => custom_match(op, value, &wb.sheets[sheet].value(r, c), wb.display(sheet, r, c).text.trim()),
+        ColFilter::Both { and: true, first, second } => is(first) && is(second),
+        ColFilter::Both { first, second, .. } => is(first) || is(second),
+        ColFilter::Color { cell, color } => {
+            let s = wb.style(wb.sheets[sheet].style_id(r, c));
+            *color == if *cell { s.fill } else { s.font_color }
+        }
+    }
 }
 
 pub fn custom_match(op: &str, crit: &str, v: &Value, disp: &str) -> bool {
@@ -659,7 +803,10 @@ pub fn custom_match(op: &str, crit: &str, v: &Value, disp: &str) -> bool {
     let cl = crit.to_lowercase();
     let num = crate::value::parse_number_text(crit).map(|x| x.0);
     let vn = v.as_number_opt();
+    let wild = crate::formula::criteria::has_wildcards(&cl);
     match op {
+        "equals" if wild => crate::formula::criteria::wildcard_match(&cl, &d),
+        "does not equal" if wild => !crate::formula::criteria::wildcard_match(&cl, &d),
         "equals" => d == cl || (num.is_some() && vn == num),
         "does not equal" => !(d == cl || (num.is_some() && vn == num)),
         "contains" => d.contains(&cl),
@@ -674,59 +821,61 @@ pub fn custom_match(op: &str, crit: &str, v: &Value, disp: &str) -> bool {
     }
 }
 
+/// Hides the rows that the sheet's filters, its tables' included, don't let through.
 pub fn apply_filters(wb: &mut Workbook, sheet: usize) {
-    let Some(af) = wb.sheets[sheet].autofilter.clone() else {
-        wb.sheets[sheet].filtered_rows.clear();
-        return;
-    };
-    // extend the range downward to include new data (as Excel does when reapplying)
-    let mut range = af.range;
+    // the sheet's own filter takes in rows added below (as Excel does when reapplying)
     let sh = &wb.sheets[sheet];
-    let mut r = range.r2 + 1;
-    while r < MAX_ROWS && (range.c1..=range.c2).any(|c| !sh.is_blank_at(r, c)) {
-        range.r2 = r;
-        r += 1;
+    if let Some(mut range) = sh.autofilter.as_ref().map(|a| a.range) {
+        let mut r = range.r2 + 1;
+        while r < MAX_ROWS && (range.c1..=range.c2).any(|c| !sh.is_blank_at(r, c)) {
+            range.r2 = r;
+            r += 1;
+        }
+        if let Some(a) = wb.sheets[sheet].autofilter.as_mut() {
+            a.range = range;
+        }
     }
     let mut hidden = HashSet::new();
-    for r in range.r1 + 1..=range.r2 {
-        for (col, flt) in af.filters.iter() {
-            let ok = match flt {
-                ColFilter::Values(set) => set.contains(&filter_key(wb, sheet, r, *col)),
-                ColFilter::Custom { op, value } => {
-                    let v = wb.sheets[sheet].value(r, *col);
-                    custom_match(op, value, &v, &wb.display(sheet, r, *col).text)
-                }
-            };
-            if !ok {
+    for af in wb.sheets[sheet].filters().filter(|a| !a.filters.is_empty()) {
+        for r in af.range.r1 + 1..=af.range.r2 {
+            if !af.filters.iter().all(|(c, f)| filter_passes(wb, sheet, r, *c, f)) {
                 hidden.insert(r);
-                break;
             }
         }
     }
+    // tables' slicers stay where they are, whatever rows go or come back above them
+    let held: Vec<(usize, f32)> = wb.sheets[sheet].slicers.iter().enumerate().filter(|(_, s)| crate::slicer::table_of(wb, &s.cache).is_some_and(|t| t.0 == sheet)).map(|(i, s)| (i, (0..s.row).map(|r| wb.sheets[sheet].row_height(r)).sum::<f32>() + s.dy)).collect();
     let sh = &mut wb.sheets[sheet];
+    if sh.filtered_rows == hidden {
+        return;
+    }
     sh.filtered_rows = hidden;
-    if let Some(a) = sh.autofilter.as_mut() {
-        a.range = range;
+    for (i, mut y) in held {
+        let mut r = 0;
+        while r + 1 < MAX_ROWS && y >= sh.row_height(r) {
+            y -= sh.row_height(r);
+            r += 1;
+        }
+        (sh.slicers[i].row, sh.slicers[i].dy) = (r, y);
     }
 }
 
 /// Distinct display values of a filter column (lower-cased key, shown text), sorted.
-pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> Vec<(String, String)> {
-    let Some(af) = &wb.sheets[sheet].autofilter else { return vec![] };
+/// `row` is that of the headings.
+pub fn filter_values(wb: &Workbook, sheet: usize, row: u32, col: u32) -> Vec<(String, String)> {
+    let Some(af) = wb.sheets[sheet].filter_button(row, col) else { return vec![] };
     let mut seen: BTreeMap<String, (Value, String)> = BTreeMap::new();
     let mut r2 = af.range.r2;
     let sh = &wb.sheets[sheet];
-    while r2 + 1 < MAX_ROWS && (af.range.c1..=af.range.c2).any(|c| !sh.is_blank_at(r2 + 1, c)) {
+    let own = sh.autofilter.as_ref().is_some_and(|a| a.range == af.range);
+    while own && r2 + 1 < MAX_ROWS && (af.range.c1..=af.range.c2).any(|c| !sh.is_blank_at(r2 + 1, c)) {
         r2 += 1;
     }
     for r in af.range.r1 + 1..=r2 {
         // values from other columns' filters only (Excel shows values visible under other filters)
         let hidden_by_other = af.filters.iter().any(|(c, f)| {
             *c != col
-                && match f {
-                    ColFilter::Values(set) => !set.contains(&filter_key(wb, sheet, r, *c)),
-                    ColFilter::Custom { op, value } => !custom_match(op, value, &sh.value(r, *c), &wb.display(sheet, r, *c).text),
-                }
+                && !filter_passes(wb, sheet, r, *c, f)
         });
         if hidden_by_other {
             continue;
@@ -791,7 +940,15 @@ pub fn remove_duplicates(wb: &mut Workbook, sheet: usize, range: Range, cols: &[
             sh.cells.insert((dest, c), cell);
         }
     }
-    (removed, keep.len())
+    let result = (removed, keep.len());
+    // a table gets shorter by the rows that went
+    let sh = &wb.sheets[sheet];
+    if let Some(k) = sh.tables.iter().position(|t| t.without_totals() == range && !t.totals) {
+        let mut new = sh.tables[k].range;
+        new.r2 = new.r2.saturating_sub(result.0 as u32);
+        let _ = crate::tables::resize(wb, sheet, k, new);
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -1121,6 +1278,10 @@ fn shift_range(r: Range, axis: Axis, at: u32, count: i64) -> Option<Range> {
 
 pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count: i64) {
     let target = wb.sheets[sheet].name.clone();
+    wb.moves = crate::trace::next_move();
+    if let Some(t) = &mut wb.tracked {
+        t.adjust(&target, axis, at, count);
+    }
     // adjust formulas in every sheet
     for si in 0..wb.sheets.len() {
         let own = wb.sheets[si].name.clone();
@@ -1134,13 +1295,12 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
                 cell.formula = Some(nf);
             }
         }
-        // conditional formatting formulas referencing this sheet
-        for cf in wb.sheets[si].cond_formats.iter_mut() {
-            if let CfRule::Formula(f) = &mut cf.rule {
-                *f = refs::adjust_insert_delete(f, &own, &target, axis, at, count);
-            }
-        }
     }
+    if count < 0 {
+        reanchor_rules(&mut wb.sheets[sheet], axis, at, (-count) as u32);
+    }
+    wb.rewrite_rules(&|own, f| refs::adjust_insert_delete(f, own, &target, axis, at, count));
+    crate::names::rewrite(wb, true, &|f| refs::adjust_insert_delete(f, "", &target, axis, at, count));
     // chart series and PivotTable sources that point at the changed sheet
     wb.for_each_ref_mut(|r| {
         if !r.sheet.eq_ignore_ascii_case(&target) {
@@ -1177,6 +1337,12 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
             *k = (*k as i64 + count).max(at as i64) as u32;
         }
     }
+    for s in sh.slicers.iter_mut() {
+        let k = if axis == Axis::Rows { &mut s.row } else { &mut s.col };
+        if *k >= at {
+            *k = (*k as i64 + count).max(at as i64) as u32;
+        }
+    }
     for p in sh.pivots.iter_mut() {
         let k = if axis == Axis::Rows { &mut p.anchor.0 } else { &mut p.anchor.1 };
         if *k >= at {
@@ -1184,6 +1350,7 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
         }
         p.out = p.out.and_then(|o| shift_range(o, axis, at, count));
     }
+    sh.kept_pivots.retain_mut(|p| shift_range(p.at, axis, at, count).map(|n| p.at = n).is_some());
     let old = std::mem::take(&mut sh.cells);
     for ((r, c), cell) in old {
         let (k, kmax) = if axis == Axis::Rows { (r, MAX_ROWS) } else { (c, MAX_COLS) };
@@ -1207,6 +1374,10 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
         v.ranges = v.ranges.iter().filter_map(|g| shift_range(*g, axis, at, count)).collect();
     }
     sh.validations.retain(|v| !v.ranges.is_empty());
+    for e in &mut sh.edit_ranges {
+        e.ranges = e.ranges.iter().filter_map(|g| shift_range(*g, axis, at, count)).collect();
+    }
+    sh.links.retain_mut(|l| shift_range(l.range, axis, at, count).map(|g| l.range = g).is_some());
     if axis == Axis::Rows {
         sh.row_heights = shift_map(&sh.row_heights, at, count);
         sh.row_styles = shift_map(&sh.row_styles, at, count);
@@ -1261,6 +1432,7 @@ pub fn insert_delete(wb: &mut Workbook, sheet: usize, axis: Axis, at: u32, count
             None => sh.autofilter = None,
         }
     }
+    crate::tables::moved(wb, sheet, axis == Axis::Rows, at, count, &|r| shift_range(r, axis, at, count));
 }
 
 // ---------------------------------------------------------------------------
