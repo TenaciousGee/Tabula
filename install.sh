@@ -169,11 +169,27 @@ ensure_rust
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
-info "Building $NAME (release). The first build downloads crates and can take several minutes."
 cd "$SRC_DIR"
-cargo build --release --locked 2>/dev/null || cargo build --release
-BIN="$SRC_DIR/target/release/$APP"
-[ -x "$BIN" ] || fail "Build failed: $BIN not found"
+# The fullest optimisation takes a lot of memory, so smaller computers get a lighter build.
+# TABULA_BUILD=release, light or fast chooses one.
+free_mb="$(awk '/^(MemAvailable|SwapFree):/ {s += $2} END {print int(s / 1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+if [ -n "${TABULA_BUILD:-}" ]; then profiles="$TABULA_BUILD"
+elif [ "$free_mb" -ge 12000 ]; then profiles="release light fast"
+elif [ "$free_mb" -ge 6000 ]; then profiles="light fast"
+else profiles="fast"; fi
+info "Building $NAME. The first build downloads its components and can take a while (20 minutes or more on a small computer)."
+BIN=""
+for p in $profiles; do
+    jobs=()
+    # one thing at a time where memory is short
+    [ "$p" = fast ] && jobs=(-j1)
+    if cargo build --profile "$p" --locked --bin "$APP" ${jobs[@]+"${jobs[@]}"}; then
+        BIN="$SRC_DIR/target/$p/$APP"
+        break
+    fi
+    warn "The '$p' build didn't finish."
+done
+[ -n "$BIN" ] && [ -x "$BIN" ] || fail "Tabula couldn't be built. The messages above say why. If it was 'Killed', the computer ran out of memory: close other programs and try again."
 
 # ---------------------------------------------------------------------------
 # Install
