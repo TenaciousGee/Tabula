@@ -3,7 +3,7 @@
 //! the PivotTable dialogs.
 
 use super::App;
-use super::commands::{chk, mi, mk, sep};
+use super::commands::{off, chk, mi, mk, sep};
 use crate::{ChartPathVM, ChartTextVM, ChartVM, CheckItemVM, Dlg, MenuEntryVM, PivotFieldVM, State};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use tabula::address::{MAX_COLS, MAX_ROWS, Range, parse_range};
@@ -55,9 +55,25 @@ pub struct PivotUi {
     /// Sheet and pivot index the Field Settings dialog applies to, with the area and position.
     pub target: Option<(usize, usize, Area, usize)>,
     pub items: Vec<(String, bool)>,
+    /// Where the last heading's menu opened, for the one that follows it.
+    pub at: (f32, f32),
+    pub filter: (super::pivot_ui::FilterKind, Area, usize),
+    /// The field being put into ranges, or whose group is being renamed (and from what).
+    pub grouping: (Area, usize),
+    pub renaming: (u32, String),
+    /// The units of time ticked for grouping dates, and the functions for subtotals.
+    pub units: [bool; 7],
+    pub subs: [bool; 11],
+    /// The field that calculated items are being made for, when it's not fields that are.
+    pub items_of: Option<(Area, usize)>,
 }
 
 impl App {
+    /// A new chart's colours: those of Excel's current theme if the workbook has it.
+    fn new_chart_style(&self) -> u8 {
+        if self.wb.theme_colours()[4..10] == chart::PALETTES[chart::OFFICE as usize] { chart::OFFICE } else { 0 }
+    }
+
     // -----------------------------------------------------------------------
     // Charts: drawing
     // -----------------------------------------------------------------------
@@ -176,7 +192,7 @@ impl App {
     }
 
     /// Move an anchor (index + offset, 100% zoom pixels) by `delta` pixels along an axis.
-    fn advance(&self, cols: bool, idx: u32, off: f32, delta: f32) -> (u32, f32) {
+    pub(super) fn advance(&self, cols: bool, idx: u32, off: f32, delta: f32) -> (u32, f32) {
         let sh = self.wb.sheet();
         let size = |k: u32| if cols { sh.col_width(k) } else { sh.row_height(k) };
         let max = if cols { MAX_COLS } else { MAX_ROWS };
@@ -205,6 +221,9 @@ impl App {
     }
 
     pub fn chart_select(&mut self, i: i32) {
+        if !self.wb.sheet().may(tabula::protect::Allow::Objects) {
+            return;
+        }
         if self.edit.is_some() {
             self.commit_edit(0, 0, false);
         }
@@ -212,11 +231,15 @@ impl App {
         if i < self.wb.sheet().charts.len() {
             self.sel_chart = Some(i);
             self.sel_chart_sheet = self.wb.active;
+            self.slicer_ui.sel = None;
         }
         self.refresh();
     }
 
     pub fn chart_move(&mut self, i: i32, dx: f32, dy: f32) {
+        if !self.wb.sheet().may(tabula::protect::Allow::Objects) {
+            return;
+        }
         let i = i as usize;
         if i >= self.wb.sheet().charts.len() {
             return;
@@ -236,6 +259,9 @@ impl App {
     }
 
     pub fn chart_resize(&mut self, i: i32, gx: f32, gy: f32, gw: f32, gh: f32) {
+        if !self.wb.sheet().may(tabula::protect::Allow::Objects) {
+            return;
+        }
         let i = i as usize;
         if i >= self.wb.sheet().charts.len() {
             return;
@@ -307,7 +333,7 @@ impl App {
         };
         let src = if multi.is_some() { areas.iter().copied().reduce(|a, b| Range::new(a.r1.min(b.r1), a.c1.min(b.c1), a.r2.max(b.r2), a.c2.max(b.c2))) } else { self.chart_source_range() };
         self.checkpoint();
-        let mut ch = Chart { kind: k, grouping: g, markers, ..Default::default() };
+        let mut ch = Chart { kind: k, grouping: g, markers, style: self.new_chart_style(), ..Default::default() };
         if let Some((series, rows)) = multi {
             ch.series = series;
             ch.by_rows = rows;
@@ -473,6 +499,69 @@ impl App {
         })
     }
 
+    /// The label under a cell with something to expand or collapse, and its PivotTable.
+    pub fn pivot_toggle(&self, r: u32, c: u32) -> Option<(usize, pivot::Toggle)> {
+        let pi = self.pivot_at(self.wb.active, r, c)?;
+        let p = &self.wb.sheet().pivots[pi];
+        let at = (r.checked_sub(p.anchor.0)?, c.checked_sub(p.anchor.1)?);
+        // (not when the cell has come to hold something else)
+        let t = &p.toggles.0[p.toggles.0.binary_search_by_key(&at, |t| (t.r, t.c)).ok()?];
+        let f = if t.rows { &p.rows } else { &p.cols }.get(t.field)?;
+        let shown = match self.wb.sheet().value(r, c) {
+            Value::Text(x) => x == f.caption(&t.label),
+            _ => self.wb.display(self.wb.active, r, c).text.trim() == t.label,
+        };
+        shown.then(|| (pi, t.clone()))
+    }
+
+    fn pivot_toggle_here(&self) -> Option<(usize, pivot::Toggle)> {
+        let (r, c) = self.cursor();
+        self.pivot_toggle(r, c)
+    }
+
+    /// The outer field for Expand Field and Collapse Field: the selected label's, or else the
+    /// innermost that has anything to hide.
+    fn pivot_field_here(&self) -> Option<(usize, pivot::Toggle)> {
+        self.pivot_toggle_here().or_else(|| {
+            let pi = self.active_pivot()?;
+            let p = &self.wb.sheet().pivots[pi];
+            let t = p.toggles.0.iter().filter(|t| t.rows).max_by_key(|t| t.field).or_else(|| p.toggles.0.iter().max_by_key(|t| t.field))?;
+            Some((pi, t.clone()))
+        })
+    }
+
+    /// The room a label leaves for the button that expands or collapses it. The items within a
+    /// group leave it too, to stay further in than the group's name.
+    pub fn pivot_button_room(&self, r: u32, c: u32) -> f32 {
+        let sh = self.wb.sheet();
+        let Some(p) = self.pivot_at(self.wb.active, r, c).map(|i| &sh.pivots[i]).filter(|p| p.buttons && !p.toggles.0.is_empty()) else { return 0.0 };
+        let within = p.layout == PLayout::Compact && c == p.anchor.1 && self.wb.style(sh.style_id(r, c)).indent > 0;
+        if within || self.pivot_toggle(r, c).is_some() { 13.0 } else { 0.0 }
+    }
+
+    /// Whether a click at this distance across the grid is on a cell's button.
+    pub fn pivot_button_hit(&self, r: u32, c: u32, x: f32) -> bool {
+        let Some((pi, _)) = self.pivot_toggle(r, c) else { return false };
+        let (sh, Some((cx, _))) = (self.wb.sheet(), self.layout.col_pos(c)) else { return false };
+        let z = sh.zoom;
+        let from = cx + 2.0 + self.wb.style(sh.style_id(r, c)).indent as f32 * 9.0 * z;
+        sh.pivots[pi].buttons && x >= from - 2.0 && x < from + 14.0 * z.max(1.0)
+    }
+
+    /// Expands or collapses the label in a cell; false if it isn't one that can be.
+    pub fn pivot_toggle_at(&mut self, r: u32, c: u32) -> bool {
+        let Some((_, t)) = self.pivot_toggle(r, c) else { return false };
+        self.select_cell(r, c);
+        self.with_pivot(|p, _| p.toggle(&t));
+        true
+    }
+
+    /// One of Excel's PivotTables under the cursor that Tabula can only show.
+    pub fn kept_pivot(&self) -> Option<&pivot::KeptPivot> {
+        let (r, c) = self.cursor();
+        self.wb.sheet().kept_pivots.iter().find(|k| k.at.contains(r, c))
+    }
+
     pub fn active_pivot(&self) -> Option<usize> {
         let (r, c) = self.cursor();
         self.pivot_at(self.wb.active, r, c)
@@ -485,6 +574,9 @@ impl App {
         let ap = self.active_pivot();
         st.set_chart_selected(self.sel_chart.is_some());
         st.set_pivot_active(ap.is_some());
+        st.set_pivot_buttons(ap.is_some_and(|i| self.wb.sheet().pivots[i].buttons));
+        self.render_table_tab();
+        self.render_slicer_tab();
         let tab = st.get_ribbon_tab();
         if (tab == 6 && self.sel_chart.is_none()) || (tab == 7 && ap.is_none()) {
             st.set_ribbon_tab(1);
@@ -500,7 +592,8 @@ impl App {
             return;
         }
         let headers = pivot::read_headers(&self.wb, &p.source).unwrap_or_default();
-        let fields: Vec<PivotFieldVM> = headers.iter().enumerate().map(|(i, h)| PivotFieldVM { label: h.clone().into(), checked: p.uses(i as u32), col: i as i32 }).collect();
+        let columns = headers.iter().enumerate().map(|(i, h)| (h, i as u32)).chain(p.hands.iter().enumerate().map(|(i, h)| (&h.name, pivot::HAND + i as u32))).chain(p.calcs.iter().enumerate().map(|(i, c)| (&c.name, pivot::CALC + i as u32)));
+        let fields: Vec<PivotFieldVM> = columns.map(|(h, i)| PivotFieldVM { label: h.clone().into(), checked: p.uses(i), col: i as i32 }).collect();
         super::render::sync(&self.models.pf_fields, fields);
         let names = |v: Vec<String>| -> ModelRc<SharedString> { ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>())) };
         st.set_pf_filters(names(p.area_fields(Area::Filters)));
@@ -547,6 +640,9 @@ impl App {
     /// Recompute a PivotTable and write it to its sheet. Returns Ok(false) when it would
     /// overwrite other data and `force` is false (the caller asks first).
     pub fn refresh_pivot(&mut self, si: usize, pi: usize, force: bool) -> Result<bool, String> {
+        pivot::follow(&mut self.wb);
+        self.slicer_ui.rev += 1;
+        self.wb.sheets[si].pivots[pi].settle_slices();
         let p = self.wb.sheets[si].pivots[pi].clone();
         let src = pivot::read_source(&self.wb, &p.source)?;
         let res = pivot::compute(&p, &src);
@@ -586,7 +682,13 @@ impl App {
                 first_placeholder = false;
                 role = Role::FilterName;
             }
-            let sid = self.pivot_style(0, role, &oc.fmt, oc.r == header_last_row && matches!(oc.role, Role::Header | Role::ColItem));
+            let mut sid = self.pivot_style(0, role, &oc.fmt, oc.r == header_last_row && matches!(oc.role, Role::Header | Role::ColItem));
+            // numbers among the labels keep in line with the rest
+            if matches!((&oc.v, oc.role), (tabula::value::Value::Number(_), Role::RowItem { .. })) && (p.layout == PLayout::Compact || p.rows.iter().any(|f| f.form == Some(PLayout::Compact))) {
+                let mut s = self.wb.style(sid).clone();
+                s.h_align = tabula::workbook::HAlign::Left;
+                sid = self.wb.intern_style(s);
+            }
             let cell = self.wb.sheets[si].cell_mut(r, c);
             cell.value = oc.v.clone();
             cell.formula = None;
@@ -604,6 +706,7 @@ impl App {
             }
         }
         self.wb.sheets[si].pivots[pi].out = Some(region);
+        self.wb.sheets[si].pivots[pi].toggles = pivot::Toggles(res.toggles.clone(), res.drops.clone());
         // autofit the report's columns (Excel's default "Autofit column widths on update")
         let empty = p.rows.is_empty() && p.cols.is_empty() && p.values.is_empty();
         let w = if empty { 0 } else { w };
@@ -637,7 +740,7 @@ impl App {
     }
 
     /// Refresh with Excel's prompts: errors are shown, and overwriting data asks first.
-    fn refresh_pivot_ui(&mut self, si: usize, pi: usize) {
+    pub(super) fn refresh_pivot_ui(&mut self, si: usize, pi: usize) {
         match self.refresh_pivot(si, pi, false) {
             Ok(true) => {}
             Ok(false) => {
@@ -664,12 +767,13 @@ impl App {
         self.after_change();
     }
 
-    fn with_pivot(&mut self, f: impl FnOnce(&mut Pivot, &pivot::SourceData)) {
+    pub(super) fn with_pivot(&mut self, f: impl FnOnce(&mut Pivot, &pivot::SourceData)) {
         let Some(pi) = self.active_pivot() else {
             self.status = "Select a cell in a PivotTable first".into();
             return;
         };
         let si = self.wb.active;
+        pivot::follow(&mut self.wb);
         let p = self.wb.sheet().pivots[pi].clone();
         let src = match pivot::read_source(&self.wb, &p.source) {
             Ok(s) => s,
@@ -681,6 +785,22 @@ impl App {
         self.checkpoint();
         let mut q = p.clone();
         f(&mut q, &src);
+        if let Some(why) = q.items_clash().filter(|_| p.items_clash().is_none()) {
+            let mut why = why.to_string();
+            why[..1].make_ascii_uppercase();
+            self.undo.pop();
+            self.message("Tabula", &format!("{}. Delete the calculated items first, or leave this as it is.", why));
+            return;
+        }
+        if q.values.len() < 2 {
+            q.data_rows = false;
+            q.data_at = None;
+        }
+        // a filter by a value that's gone goes with it
+        let names: Vec<String> = q.values.iter().map(|v| v.name.clone()).collect();
+        for f in q.rows.iter_mut().chain(q.cols.iter_mut()).chain(q.filters.iter_mut()) {
+            f.value.take_if(|v| !names.contains(&v.by));
+        }
         self.wb.sheets[si].pivots[pi] = q;
         self.refresh_pivot_ui(si, pi);
         self.after_change();
@@ -690,7 +810,7 @@ impl App {
         let col = col.max(0) as u32;
         self.with_pivot(|p, src| {
             if checked {
-                let area = if src.is_numeric(col) && !src.is_date(col) { Area::Values } else { Area::Rows };
+                let area = if col >= pivot::CALC || src.is_numeric(col) && !src.is_date(col) { Area::Values } else { Area::Rows };
                 p.add(src, col, area, None);
             } else {
                 p.remove_col(col);
@@ -699,43 +819,44 @@ impl App {
     }
 
     pub fn pivot_drop(&mut self, src_area: i32, src_idx: i32, dst_area: i32, rel_y: f32) {
-        let si = self.wb.active;
-        let Some(pi) = self.active_pivot() else { return };
-        let p = self.wb.sheets[si].pivots[pi].clone();
+        if self.active_pivot().is_none() {
+            return;
+        }
         let from = area_of(src_area);
-        let field = match from {
-            None => src_idx.max(0) as u32,
-            Some(a) => {
-                let i = src_idx.max(0) as usize;
-                let c = match a {
-                    Area::Filters => p.filters.get(i).map(|f| f.col),
-                    Area::Columns => p.cols.get(i).map(|f| f.col),
-                    Area::Rows => p.rows.get(i).map(|f| f.col),
-                    Area::Values => p.values.get(i).map(|f| f.col),
-                };
-                let Some(c) = c else { return };
-                c
-            }
-        };
         // chip slots start below the 21px title and step 24px
         let mut at = (((rel_y - 24.0) / 24.0).round().max(0.0)) as usize;
         self.with_pivot(|p, src| {
-            let to = area_of(dst_area);
-            if let Some(a) = from {
-                let i = src_idx.max(0) as usize;
-                if Some(a) == to && i < at {
-                    at = at.saturating_sub(1);
+            let (i, to) = (src_idx.max(0) as usize, area_of(dst_area));
+            match (from, to) {
+                (None, Some(t)) => put_field(p, src, i as u32, t, at),
+                (None, None) => {}
+                (Some(Area::Values), Some(t)) => {
+                    // (a calculated field can only be a value)
+                    let Some(col) = p.values.get(i).map(|v| v.col).filter(|c| *c < pivot::CALC || t == Area::Values) else { return };
+                    let v = p.values.remove(i);
+                    if t == Area::Values {
+                        let at = if i < at { at - 1 } else { at };
+                        p.values.insert(at.min(p.values.len()), v);
+                    } else {
+                        put_field(p, src, col, t, at);
+                    }
                 }
-                remove_at(p, a, i);
-            }
-            if let Some(t) = to {
-                if t != Area::Values && from != Some(Area::Values) {
-                    // a label field lives in one label area only
-                    p.rows.retain(|f| f.col != field);
-                    p.cols.retain(|f| f.col != field);
-                    p.filters.retain(|f| f.col != field);
+                (Some(a), Some(Area::Values)) => {
+                    let Some(k) = p.field_at(a, i) else { return };
+                    let col = fields_of(p, a)[k].col;
+                    if col >= pivot::HAND {
+                        return;
+                    }
+                    remove_at(p, a, i);
+                    p.add(src, col, Area::Values, Some(at));
                 }
-                p.add(src, field, t, Some(at));
+                (Some(a), Some(t)) => {
+                    if a == t && i < at {
+                        at = at.saturating_sub(1);
+                    }
+                    p.move_chip(a, i, t, at);
+                }
+                (Some(a), None) => remove_at(p, a, i),
             }
         });
     }
@@ -743,12 +864,8 @@ impl App {
     fn pivot_field_menu(&self, a: Area, i: usize) -> Vec<MenuEntryVM> {
         let Some(pi) = self.active_pivot() else { return vec![] };
         let p = &self.wb.sheet().pivots[pi];
-        let len = match a {
-            Area::Filters => p.filters.len(),
-            Area::Columns => p.cols.len(),
-            Area::Rows => p.rows.len(),
-            Area::Values => p.values.len(),
-        };
+        let len = if a == Area::Values { p.values.len() } else { p.chips(a).len() };
+        let values = a != Area::Values && p.field_at(a, i).is_none();
         let ai = match a {
             Area::Filters => 0,
             Area::Columns => 1,
@@ -768,7 +885,7 @@ impl App {
         if !v.is_empty() {
             v.push(sep());
         }
-        if a != Area::Filters {
+        if a != Area::Filters && !values {
             v.push(mi("Move to Report Filter", &cmd("to0")));
         }
         if a != Area::Rows {
@@ -777,10 +894,19 @@ impl App {
         if a != Area::Columns {
             v.push(mi("Move to Column Labels", &cmd("to1")));
         }
-        if a != Area::Values {
+        // (groups made by hand are only labels)
+        if a != Area::Values && !values && p.field_at(a, i).is_some_and(|k| p.chips(a)[i].is_some() && list_of(p, a)[k].col < pivot::HAND) {
             v.push(mi("Move to Values", &cmd("to3")));
         }
         v.push(sep());
+        if values {
+            v.push(mi("Remove All Values", &cmd("remove")));
+            return v;
+        }
+        if let Some(k) = p.field_at(a, i).filter(|_| a != Area::Values) {
+            v.extend(self.pivot_filter_items(a, k));
+            v.push(sep());
+        }
         v.push(mi("Remove Field", &cmd("remove")));
         v.push(sep());
         v.push(mi(if a == Area::Values { "Value Field Settings…" } else { "Field Settings…" }, &cmd("settings")));
@@ -789,48 +915,55 @@ impl App {
 
     fn pivot_chip_command(&mut self, op: &str, a: Area, i: usize) {
         if op == "settings" {
-            self.open_field_settings(a, i);
+            let field = if a == Area::Values { Some(i) } else { self.active_pivot().and_then(|pi| self.wb.sheet().pivots[pi].field_at(a, i)) };
+            if let Some(i) = field {
+                self.open_field_settings(a, i);
+            }
             return;
         }
         self.with_pivot(|p, src| {
-            let col = match a {
-                Area::Filters => p.filters.get(i).map(|f| f.col),
-                Area::Columns => p.cols.get(i).map(|f| f.col),
-                Area::Rows => p.rows.get(i).map(|f| f.col),
-                Area::Values => p.values.get(i).map(|f| f.col),
+            let len = if a == Area::Values { p.values.len() } else { p.chips(a).len() };
+            if i >= len {
+                return;
+            }
+            let at = match op {
+                "up" => i.saturating_sub(1),
+                "down" => (i + 1).min(len - 1),
+                "first" => 0,
+                _ => len - 1,
             };
-            let Some(col) = col else { return };
             match op {
-                "up" | "down" | "first" | "last" => {
-                    fn mv<T>(v: &mut Vec<T>, i: usize, op: &str) {
-                        if i >= v.len() {
-                            return;
-                        }
-                        let x = v.remove(i);
-                        let at = match op {
-                            "up" => i.saturating_sub(1),
-                            "down" => (i + 1).min(v.len()),
-                            "first" => 0,
-                            _ => v.len(),
-                        };
-                        v.insert(at, x);
-                    }
-                    match a {
-                        Area::Filters => mv(&mut p.filters, i, op),
-                        Area::Columns => mv(&mut p.cols, i, op),
-                        Area::Rows => mv(&mut p.rows, i, op),
-                        Area::Values => mv(&mut p.values, i, op),
-                    }
+                "up" | "down" | "first" | "last" if a == Area::Values => {
+                    let v = p.values.remove(i);
+                    p.values.insert(at, v);
                 }
+                "up" | "down" | "first" | "last" => p.move_chip(a, i, a, at),
                 "remove" => remove_at(p, a, i),
                 t if t.starts_with("to") => {
                     let Some(to) = t[2..].parse::<i32>().ok().and_then(area_of) else { return };
-                    remove_at(p, a, i);
-                    p.add(src, col, to, None);
+                    if a == Area::Values {
+                        if p.values[i].col < pivot::CALC {
+                            let col = p.values.remove(i).col;
+                            p.add(src, col, to, None);
+                        }
+                    } else if to != Area::Values {
+                        p.move_chip(a, i, to, usize::MAX);
+                    } else if let Some(k) = p.field_at(a, i) {
+                        let col = fields_of(p, a)[k].col;
+                        if col < pivot::HAND {
+                            remove_at(p, a, i);
+                            p.add(src, col, to, None);
+                        }
+                    }
                 }
                 _ => {}
             }
         });
+    }
+
+    /// Field Settings for a row, column or filter field, to choose its items.
+    pub(super) fn open_items(&mut self, a: Area, i: usize) {
+        self.open_field_settings(a, i);
     }
 
     fn open_field_settings(&mut self, a: Area, i: usize) {
@@ -851,12 +984,14 @@ impl App {
             let Some(v) = p.values.get(i) else { return };
             d.set_pf_title("Value Field Settings".into());
             d.set_pf_is_value(true);
-            d.set_pf_source(src.headers.get(v.col as usize).cloned().unwrap_or_default().into());
+            d.set_pf_source(p.field_name(&src.headers, v.col).into());
             d.set_pf_name(v.name.clone().into());
             d.set_pf_aggs(strs(Agg::ALL.iter().map(|a| a.name().to_string()).collect()));
             d.set_pf_agg(Agg::ALL.iter().position(|x| *x == v.agg).unwrap_or(0) as i32);
             d.set_pf_showas_list(strs(ShowAs::ALL.iter().map(|a| a.name().to_string()).collect()));
             d.set_pf_showas(ShowAs::ALL.iter().position(|x| *x == v.show_as).unwrap_or(0) as i32);
+            let base = p.rows.iter().chain(&p.cols).position(|f| f.name == v.base).unwrap_or(0);
+            self.sync_pf_base(&p, &src, base, &v.base_item);
             let mut fl: Vec<String> = VALUE_FORMATS.iter().map(|f| f.0.to_string()).collect();
             let idx = match VALUE_FORMATS.iter().position(|f| f.1 == v.num_fmt) {
                 Some(k) => k,
@@ -877,22 +1012,66 @@ impl App {
             d.set_pf_title("Field Settings".into());
             d.set_pf_is_value(false);
             d.set_pf_source(f.name.clone().into());
-            d.set_pf_sort_list(strs(ItemSort::ALL.iter().map(|s| s.name().to_string()).collect()));
+            d.set_pf_by_list(strs(p.values.iter().map(|v| v.name.clone()).collect()));
+            d.set_pf_by(p.values.iter().position(|v| v.name == f.sort_by).unwrap_or(0) as i32);
+            d.set_pf_sort_list(strs(ItemSort::ALL.iter().filter(|s| **s != ItemSort::Manual || !f.order.is_empty()).map(|s| s.name().to_string()).collect()));
             d.set_pf_sort(ItemSort::ALL.iter().position(|x| *x == f.sort).unwrap_or(0) as i32);
             d.set_pf_is_date(src.is_date(f.col));
             d.set_pf_group_list(strs(DateGroup::ALL.iter().map(|g| g.name().to_string()).collect()));
             d.set_pf_group(DateGroup::ALL.iter().position(|x| *x == f.group).unwrap_or(0) as i32);
-            self.pivot_ui.items = pivot::field_items(&src, &f).into_iter().map(|it| { let on = !f.hidden.contains(&it); (it, on) }).collect();
+            self.pivot_ui.target = Some((si, pi, a, i));
+            self.pivot_ui.items = pivot::field_items(&p, &src, &f).into_iter().map(|it| { let on = !f.hidden.contains(&it); (it, on) }).collect();
             self.sync_pf_items();
         }
         self.pivot_ui.target = Some((si, pi, a, i));
         self.set_dialog("pivot-field");
     }
 
+    /// The base field and item of "Show Values As", as far as the chosen calculation has them.
+    fn sync_pf_base(&self, p: &Pivot, src: &pivot::SourceData, base: usize, item: &pivot::BaseItem) {
+        let ui = self.ui();
+        let d = ui.global::<Dlg>();
+        let strs = |v: Vec<String>| -> ModelRc<SharedString> { ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>())) };
+        let how = ShowAs::ALL[d.get_pf_showas().clamp(0, ShowAs::ALL.len() as i32 - 1) as usize];
+        let fields: Vec<&pivot::PField> = p.rows.iter().chain(&p.cols).collect();
+        d.set_pf_base_list(strs(fields.iter().map(|f| f.name.clone()).collect()));
+        d.set_pf_base(if fields.is_empty() { -1 } else { base as i32 });
+        let items = fields.get(base).map(|f| pivot::field_items(p, src, f)).unwrap_or_default();
+        let at = match item {
+            pivot::BaseItem::Previous => 0,
+            pivot::BaseItem::Next => 1,
+            pivot::BaseItem::Item(i) => items.iter().position(|x| x == i).map_or(0, |i| i + 2),
+        };
+        d.set_pf_base_items(strs(["(previous)".to_string(), "(next)".into()].into_iter().chain(items).collect()));
+        d.set_pf_base_item(at as i32);
+        d.set_pf_by_field(how.by_field());
+        d.set_pf_by_item(how.by_item());
+    }
+
+    /// What the dialog says to compare with.
+    fn pf_base_item(&self) -> pivot::BaseItem {
+        let ui = self.ui();
+        let d = ui.global::<Dlg>();
+        match d.get_pf_base_item() {
+            i if i < 1 => pivot::BaseItem::Previous,
+            1 => pivot::BaseItem::Next,
+            i => pivot::BaseItem::Item(slint::Model::row_data(&d.get_pf_base_items(), i as usize).map(|s| s.to_string()).unwrap_or_default()),
+        }
+    }
+
+    fn pf_base_changed(&mut self) {
+        let Some((si, pi, Area::Values, _)) = self.pivot_ui.target else { return };
+        let Some(p) = self.wb.sheets.get(si).and_then(|s| s.pivots.get(pi)) else { return };
+        let Ok(src) = pivot::read_source(&self.wb, &p.source) else { return };
+        let base = self.ui().global::<Dlg>().get_pf_base().max(0) as usize;
+        self.sync_pf_base(p, &src, base, &self.pf_base_item());
+    }
+
     fn sync_pf_items(&self) {
         let __ui = self.ui();
         let d = __ui.global::<Dlg>();
-        let v: Vec<CheckItemVM> = self.pivot_ui.items.iter().map(|(l, on)| CheckItemVM { label: l.clone().into(), key: "".into(), checked: *on }).collect();
+        let field = self.pivot_ui.target.and_then(|(si, pi, a, i)| list_of(self.wb.sheets.get(si)?.pivots.get(pi)?, a).get(i));
+        let v: Vec<CheckItemVM> = self.pivot_ui.items.iter().map(|(l, on)| CheckItemVM { label: field.map_or(l.as_str(), |f| f.caption(l)).into(), key: "".into(), checked: *on }).collect();
         d.set_pf_items(ModelRc::new(VecModel::from(v)));
     }
 
@@ -914,7 +1093,7 @@ impl App {
         if a == Area::Values {
             let Some(v) = p.values.get(i).cloned() else { return true };
             let agg = Agg::ALL[d.get_pf_agg().clamp(0, Agg::ALL.len() as i32 - 1) as usize];
-            let field = pivot::read_headers(&self.wb, &p.source).ok().and_then(|h| h.get(v.col as usize).cloned()).unwrap_or_default();
+            let field = p.field_name(&pivot::read_headers(&self.wb, &p.source).unwrap_or_default(), v.col);
             let mut name = d.get_pf_name().trim().to_string();
             // a default name follows the summary function, as in Excel
             if name.is_empty() || (name == v.name && v.name == format!("{} of {}", v.agg.name(), field)) {
@@ -926,16 +1105,28 @@ impl App {
             }
             let fi = d.get_pf_fmt().max(0) as usize;
             let num_fmt = VALUE_FORMATS.get(fi).map(|f| f.1.to_string()).unwrap_or(v.num_fmt.clone());
-            let show_as = ShowAs::ALL[d.get_pf_showas().clamp(0, 3) as usize];
-            p.values[i] = pivot::PValue { col: v.col, name, agg, show_as, num_fmt };
+            let show_as = ShowAs::ALL[d.get_pf_showas().clamp(0, ShowAs::ALL.len() as i32 - 1) as usize];
+            let base = if show_as.by_field() { p.rows.iter().chain(&p.cols).nth(d.get_pf_base().max(0) as usize).map(|f| f.name.clone()).unwrap_or_default() } else { String::new() };
+            let base_item = if show_as.by_item() { self.pf_base_item() } else { Default::default() };
+            if show_as.by_field() && base.is_empty() {
+                self.message("Tabula", "That calculation goes by a field in the rows or columns, and there are none yet.");
+                return false;
+            }
+            // filters by this value follow its name
+            for f in p.rows.iter_mut().chain(p.cols.iter_mut()) {
+                if let Some(x) = f.value.as_mut().filter(|x| x.by == v.name) {
+                    x.by = name.clone();
+                }
+            }
+            p.values[i] = pivot::PValue { col: v.col, name, agg, show_as, num_fmt, base, base_item };
         } else {
             if !self.pivot_ui.items.iter().any(|x| x.1) {
                 self.message("Tabula", "You must select at least one item.");
                 return false;
             }
-            let hidden = self.pivot_ui.items.iter().filter(|x| !x.1).map(|x| x.0.clone()).collect();
-            let sort = ItemSort::ALL[d.get_pf_sort().clamp(0, 3) as usize];
-            let group = DateGroup::ALL[d.get_pf_group().clamp(0, 5) as usize];
+            let hidden: std::collections::HashSet<String> = self.pivot_ui.items.iter().filter(|x| !x.1).map(|x| x.0.clone()).collect();
+            let sort = ItemSort::ALL[d.get_pf_sort().clamp(0, ItemSort::ALL.len() as i32 - 1) as usize];
+            let group = DateGroup::ALL[d.get_pf_group().clamp(0, DateGroup::ALL.len() as i32 - 1) as usize];
             let list = match a {
                 Area::Filters => &mut p.filters,
                 Area::Columns => &mut p.cols,
@@ -943,14 +1134,28 @@ impl App {
             };
             if let Some(f) = list.get_mut(i) {
                 // changing the grouping changes the items, so any filter starts afresh
+                let mut sort = sort;
+                f.sort_by = p.values.get(d.get_pf_by().max(0) as usize).filter(|_| d.get_pf_by() > 0).map(|v| v.name.clone()).unwrap_or_default();
                 if f.group != group {
-                    f.hidden.clear();
+                    f.forget_items();
+                    f.bands = (group == DateGroup::Runs).then_some(pivot::Bands { start: None, end: None, by: 7.0 });
+                    if sort == ItemSort::Manual {
+                        sort = ItemSort::Asc;
+                    }
                 } else {
+                    if f.hidden != hidden && !hidden.is_empty() {
+                        f.label = None;
+                        f.value = None;
+                    }
                     f.hidden = hidden;
                 }
                 f.sort = sort;
                 f.group = group;
             }
+        }
+        if let Some(why) = p.items_clash().filter(|_| self.wb.sheets[si].pivots[pi].items_clash().is_none()) {
+            self.message("Tabula", &format!("That can't be done, because {}.", why));
+            return false;
         }
         self.checkpoint();
         self.wb.sheets[si].pivots[pi] = p;
@@ -972,18 +1177,33 @@ impl App {
     pub(crate) fn parse_ref(&self, text: &str) -> Option<DataRef> {
         let t = text.trim().trim_start_matches('=');
         if t.contains('!') {
-            let r = DataRef::parse(t)?;
+            let r = DataRef::parse(t).or_else(|| self.named_ref(t))?;
             self.wb.sheet_index(&r.sheet).map(|i| DataRef::new(&self.wb.sheets[i].name, r.range))
         } else {
-            parse_range(&t.replace('$', "")).map(|r| DataRef::new(&self.wb.sheet().name, r))
+            parse_range(&t.replace('$', "")).map(|r| DataRef::new(&self.wb.sheet().name, r)).or_else(|| self.named_ref(t))
         }
+    }
+
+    /// What a PivotTable's source is known by, if it's a table or was given by name, so that
+    /// it grows with it.
+    fn source_name(&self, r: &DataRef, typed: &str) -> String {
+        let typed = typed.trim().trim_start_matches('=');
+        if !typed.contains(['!', ':']) && pivot::named_cells(&self.wb, self.wb.active, typed).as_ref() == Some(r) {
+            return typed.to_string();
+        }
+        self.wb.sheet_index(&r.sheet).and_then(|i| self.wb.sheets[i].tables.iter().find(|t| t.header && t.without_totals() == r.range)).map(|t| t.name.clone()).unwrap_or_default()
+    }
+
+    /// The cells a name or table stands for.
+    fn named_ref(&self, t: &str) -> Option<DataRef> {
+        tabula::names::area(&self.wb, self.wb.active, t).map(|(s, r)| DataRef::new(&self.wb.sheets[s].name, r))
     }
 
     fn start_pivot_dialog(&mut self) {
         let sh = self.wb.sheet();
         let sel = self.sel();
         let (r, c) = sh.cursor;
-        let rg = if sel.rows() * sel.cols() > 1 && !sel.is_full_cols() && !sel.is_full_rows() { sel } else { sh.current_region(r, c) };
+        let rg = if sel.rows() * sel.cols() > 1 && !sel.is_full_cols() && !sel.is_full_rows() { sel } else { sh.table_at(r, c).map(|t| t.without_totals()).unwrap_or_else(|| sh.current_region(r, c)) };
         let __ui = self.ui();
         let d = __ui.global::<Dlg>();
         let txt = if sh.is_blank_at(r, c) && rg == Range::cell(r, c) { String::new() } else { DataRef::new(&sh.name, rg).to_formula() };
@@ -1025,7 +1245,8 @@ impl App {
                 at
             }
         };
-        let p = Pivot::new(&self.new_pivot_name(), src, anchor);
+        let mut p = Pivot::new(&self.new_pivot_name(), src, anchor);
+        p.named = self.source_name(&p.source, &d.get_pc_range());
         self.wb.sheets[si].pivots.push(p);
         let pi = self.wb.sheets[si].pivots.len() - 1;
         self.wb.active = si;
@@ -1171,7 +1392,7 @@ impl App {
         };
         self.checkpoint();
         let name = self.wb.sheets[si].name.clone();
-        let mut ch = Chart { kind: ChartKind::Column, pivot: p.name.clone(), pivot_data: Some(pivot::chart_series(&p, &res)), source: Some(DataRef::new(&name, body)), ..Default::default() };
+        let mut ch = Chart { kind: ChartKind::Column, style: self.new_chart_style(), pivot: p.name.clone(), pivot_data: Some(pivot::chart_series(&p, &res)), source: Some(DataRef::new(&name, body)), ..Default::default() };
         Self::rebuild_series(&self.wb, &mut ch, Some(false));
         Self::default_titles(&self.wb, &mut ch);
         if ch.title == "Chart Title" {
@@ -1193,6 +1414,9 @@ impl App {
 
     pub fn object_menu(&self, kind: &str) -> Vec<MenuEntryVM> {
         if let Some(v) = self.print_menu(kind) {
+            return v;
+        }
+        if let Some(v) = self.pivot_drop_menu(kind) {
             return v;
         }
         if let Some(v) = self.validation_menu(kind) {
@@ -1271,7 +1495,7 @@ impl App {
             }
             "chart-colours" => {
                 let Some(ch) = ch else { return vec![] };
-                chart::PALETTE_NAMES.iter().enumerate().map(|(i, n)| chk(n, &format!("chart-colours:{}", i), ch.style as usize == i)).collect()
+                [4usize, 0, 1, 2, 3].iter().map(|i| (*i, chart::PALETTE_NAMES[*i])).map(|(i, n)| chk(n, &format!("chart-colours:{}", i), ch.style as usize == i)).collect()
             }
             "chart-el-list" => self.chart_el_menu(),
             "chart" => [self.chart_context_extra(), vec![
@@ -1294,19 +1518,26 @@ impl App {
                 let Some(pi) = self.active_pivot() else { return vec![] };
                 let p = &self.wb.sheet().pivots[pi];
                 match kind {
-                    "pivot-subtotals" => vec![chk("Do Not Show Subtotals", "pv-sub:0", !p.subtotals), chk("Show All Subtotals", "pv-sub:1", p.subtotals)],
+                    "pivot-subtotals" => vec![chk("Do Not Show Subtotals", "pv-sub:0", !p.subtotals), chk("Show All Subtotals at Bottom of Group", "pv-sub:2", p.subtotals && p.below), chk("Show All Subtotals at Top of Group", "pv-sub:1", p.subtotals && !p.below)],
                     "pivot-totals" => vec![
                         chk("Off for Rows and Columns", "pv-gt:0", !p.grand_rows && !p.grand_cols),
                         chk("On for Rows and Columns", "pv-gt:3", p.grand_rows && p.grand_cols),
                         chk("On for Rows Only", "pv-gt:1", p.grand_cols && !p.grand_rows),
                         chk("On for Columns Only", "pv-gt:2", p.grand_rows && !p.grand_cols),
                     ],
-                    "pivot-layout" => vec![chk("Show in Compact Form", "pv-lay:0", p.layout == PLayout::Compact), chk("Show in Tabular Form", "pv-lay:1", p.layout == PLayout::Tabular)],
+                    "pivot-layout" => vec![chk("Show in Compact Form", "pv-lay:0", p.layout == PLayout::Compact), chk("Show in Outline Form", "pv-lay:2", p.layout == PLayout::Outline), chk("Show in Tabular Form", "pv-lay:1", p.layout == PLayout::Tabular), sep(), mi("Insert Blank Line after Each Item", "pv-gap:1"), mi("Remove Blank Lines after Items", "pv-gap:0"), sep(), chk("Filters Down, Then Over", "pv-pages:0", !p.page_over), chk("Filters Over, Then Down", "pv-pages:1", p.page_over), mi("Arrange Filters…", "pivot-page-wrap")],
                     _ => vec![mi("Clear All Fields", "pv-clear"), mi("Delete PivotTable", "pv-delete")],
                 }
             }
+            "pivot-calcs" => vec![mi("Calculated Field…", "pivot-calc"), off(mi("Calculated Item…", "pivot-calc-item"), self.pivot_item_field().is_none())],
             "pivot-context" => {
                 let mut v = vec![mk("Refresh", "pivot-refresh", "Alt+F5"), mi("Show Details", "pivot-details"), sep()];
+                if let Some((_, t)) = self.pivot_toggle_here() {
+                    v.push(if t.collapsed { mi("Expand", "pv-toggle") } else { mi("Collapse", "pv-toggle") });
+                    v.push(mi("Expand Entire Field", "pivot-expand"));
+                    v.push(mi("Collapse Entire Field", "pivot-collapse"));
+                    v.push(sep());
+                }
                 if let Some(pi) = self.active_pivot() {
                     let p = &self.wb.sheet().pivots[pi];
                     let (r, c) = self.cursor();
@@ -1314,12 +1545,27 @@ impl App {
                     if let Ok(src) = pivot::read_source(&self.wb, &p.source) {
                         let res = pivot::compute(p, &src);
                         let rel = (r.wrapping_sub(p.anchor.0), c.wrapping_sub(p.anchor.1));
-                        if res.keys.contains_key(&rel) && !p.values.is_empty() {
-                            let nv = p.values.len() as u32;
-                            let vi = ((rel.1.saturating_sub(res.label_cols)) % nv) as usize;
+                        if let Some(vi) = res.shows.get(&rel) {
                             v.push(mi("Value Field Settings…", &format!("pv:settings:3:{}", vi)));
                         }
                     }
+                }
+                let (r, c) = self.cursor();
+                if let Some((a, i)) = self.pivot_label_field(r, c) {
+                    v.extend(self.pivot_filter_items(a, i));
+                    v.push(sep());
+                    v.push(mk("Group…", "group", "Alt+Shift+→"));
+                    v.push(mk("Ungroup", "ungroup", "Alt+Shift+←"));
+                    if self.pivot_group_here().is_some() {
+                        v.push(mi("Rename Group…", "pivot-group-rename"));
+                    } else {
+                        v.push(mi("Rename Item…", "pivot-item-rename"));
+                    }
+                    if self.pivot_item_field().is_some() {
+                        v.push(mi("Calculated Item…", "pivot-calc-item"));
+                    }
+                    v.push(mi("Subtotals and Layout…", &format!("pvf:layout:{}:{}", if a == Area::Columns { 1 } else { 2 }, i)));
+                    v.push(sep());
                 }
                 v.push(mi(if self.pivot_fieldlist { "Hide Field List" } else { "Show Field List" }, "pivot-field-list"));
                 v.push(sep());
@@ -1340,7 +1586,7 @@ impl App {
 
     /// Commands for charts and PivotTables. Returns false if `cmd` isn't one of them.
     pub fn object_command(&mut self, cmd: &str) -> bool {
-        if self.chart_fmt_command(cmd) || self.notes_command(cmd) || self.print_command(cmd) || self.links_command(cmd) || self.validation_command(cmd) || self.settings_command(cmd) || self.qat_command(cmd) || self.select_data_command(cmd) || self.quick_fmt_command(cmd) || self.breaks_command(cmd) {
+        if self.datatools_command(cmd) || self.menu_tools_command(cmd) || self.chart_fmt_command(cmd) || self.notes_command(cmd) || self.print_command(cmd) || self.links_command(cmd) || self.validation_command(cmd) || self.settings_command(cmd) || self.qat_command(cmd) || self.select_data_command(cmd) || self.quick_fmt_command(cmd) || self.breaks_command(cmd) {
             return true;
         }
         match cmd {
@@ -1440,11 +1686,25 @@ impl App {
                 }
             }
             "pf-ok" => {
-                let __ui = self.ui();
-                __ui.global::<State>().set_dialog("".into());
+                self.set_dialog("");
                 self.pf_ok();
                 self.after_change();
             }
+            "pf-showas" | "pf-base" => self.pf_base_changed(),
+            "pf-layout" => {
+                self.set_dialog("");
+                if self.pf_ok() {
+                    if let Some((_, _, a, i)) = self.pivot_ui.target {
+                        self.open_pivot_layout(a, i);
+                    }
+                }
+            }
+            "pvl-ok" => self.pivot_layout_ok(),
+            "pivot-item-rename" => self.pivot_item_rename(),
+            "pivot-calc-item" => self.open_calc_item(),
+            "pvb-auto" => self.pivot_ranges_auto(),
+            "pvb-ok" => self.pivot_ranges_ok(),
+            "pivot-group-rename" => self.pivot_group_rename(),
             "pf-all" | "pf-none" => {
                 let on = cmd == "pf-all";
                 for it in self.pivot_ui.items.iter_mut() {
@@ -1458,6 +1718,9 @@ impl App {
                     self.checkpoint();
                     self.refresh_pivot_ui(si, pi);
                     self.after_change();
+                } else if let Some(k) = self.kept_pivot() {
+                    let text = format!("Tabula can't refresh '{}', because {}. It shows as Excel last saved it, and goes back into the file untouched.", k.name, k.why);
+                    self.message("Tabula", &text);
                 } else {
                     self.status = "Select a cell in a PivotTable first".into();
                 }
@@ -1478,7 +1741,8 @@ impl App {
             }
             "pivot-source" => {
                 let Some(pi) = self.active_pivot() else { return true };
-                let s = self.wb.sheet().pivots[pi].source.to_formula();
+                let p = &self.wb.sheet().pivots[pi];
+                let s = if p.named.is_empty() { p.source.to_formula() } else { p.named.clone() };
                 self.prompt("pivot-source", "Change PivotTable Data Source", "Table/Range:", &s);
             }
             "pivot-rename" => {
@@ -1490,10 +1754,42 @@ impl App {
                 self.pivot_fieldlist = !self.pivot_fieldlist;
             }
             "pivot-details" => self.pivot_details(),
+            "pivot-buttons" => {
+                let Some(pi) = self.active_pivot() else { return true };
+                self.checkpoint();
+                let p = &mut self.wb.sheet_mut().pivots[pi];
+                p.buttons = !p.buttons;
+                self.after_change();
+            }
+            "pv-toggle" => {
+                let (r, c) = self.cursor();
+                self.pivot_toggle_at(r, c);
+            }
+            "pivot-expand" | "pivot-collapse" => {
+                let Some((_, t)) = self.pivot_field_here() else {
+                    self.status = "Select a label in an outer row or column field of a PivotTable first".into();
+                    return true;
+                };
+                let open = cmd == "pivot-expand";
+                self.with_pivot(|p, src| {
+                    let Some(f) = (if t.rows { &p.rows } else { &p.cols }).get(t.field) else { return };
+                    let all = if open { Default::default() } else { pivot::field_items(p, src, f).into_iter().collect() };
+                    let Some(f) = (if t.rows { &mut p.rows } else { &mut p.cols }).get_mut(t.field) else { return };
+                    f.collapsed = all;
+                });
+            }
             "pivot-chart" => self.insert_pivot_chart(),
             c if c.starts_with("pv-sub:") => {
-                let on = c.ends_with('1');
-                self.with_pivot(|p, _| p.subtotals = on);
+                let n = c[7..].parse::<u8>().unwrap_or(1);
+                self.with_pivot(|p, _| {
+                    p.subtotals = n > 0;
+                    p.below = n == 2;
+                    // it goes for every field, whatever each had
+                    for f in p.rows.iter_mut().chain(&mut p.cols) {
+                        f.subs = pivot::Subtotals::Report;
+                        f.top = None;
+                    }
+                });
             }
             c if c.starts_with("pv-gt:") => {
                 let m: u8 = c[6..].parse().unwrap_or(3);
@@ -1503,14 +1799,35 @@ impl App {
                 });
             }
             c if c.starts_with("pv-lay:") => {
-                let t = c.ends_with('1');
-                self.with_pivot(|p, _| p.layout = if t { PLayout::Tabular } else { PLayout::Compact });
+                let l = c[7..].parse::<usize>().ok().and_then(|i| PLayout::ALL.get(i).copied()).unwrap_or_default();
+                self.with_pivot(|p, _| {
+                    p.layout = l;
+                    p.rows.iter_mut().for_each(|f| f.form = None);
+                });
+            }
+            c if c.starts_with("pv-gap:") => {
+                let on = c.ends_with('1');
+                self.with_pivot(|p, _| p.rows.iter_mut().for_each(|f| f.gap = on));
+            }
+            c if c.starts_with("pv-pages:") => {
+                let over = c.ends_with('1');
+                self.with_pivot(|p, _| p.page_over = over);
+            }
+            "pivot-page-wrap" => {
+                let Some(pi) = self.active_pivot() else { return true };
+                let p = &self.wb.sheet().pivots[pi];
+                let (n, over) = (p.page_wrap, p.page_over);
+                self.prompt("pivot-page-wrap", "Arrange Filters", if over { "Filters in each row:" } else { "Filters in each column:" }, &n.to_string());
             }
             "pv-clear" => self.with_pivot(|p, _| {
                 p.rows.clear();
                 p.cols.clear();
                 p.values.clear();
                 p.filters.clear();
+                for s in p.slices.iter_mut() {
+                    s.field.hidden.clear();
+                    s.field.label = None;
+                }
             }),
             "pv-delete" => {
                 if let Some(pi) = self.active_pivot() {
@@ -1525,6 +1842,13 @@ impl App {
                 let (Some(a), Some(col)) = (it.next().and_then(|s| s.parse::<i32>().ok()).and_then(area_of), it.next().and_then(|s| s.parse::<u32>().ok())) else { return true };
                 self.with_pivot(|p, src| p.add(src, col, a, None));
             }
+            c if c.starts_with("pvf:") => self.pivot_filter_command(&c[4..]),
+            "pvf-op" => self.pivot_filter_op(),
+            "pvf-ok" => {
+                self.pivot_filter_ok();
+            }
+            "pivot-calc" => self.open_calc_field(),
+            c if c.starts_with("pvc-") => self.calc_field_command(&c[4..]),
             c if c.starts_with("pv:") => {
                 let parts: Vec<&str> = c[3..].split(':').collect();
                 if parts.len() == 3 {
@@ -1574,36 +1898,44 @@ impl App {
                         return true;
                     }
                 };
+                let named = self.source_name(&r, text);
+                // fields stay with their headings, wherever those are now
+                let Some(pi) = self.active_pivot() else { return true };
+                let old = pivot::read_headers(&self.wb, &self.wb.sheet().pivots[pi].source).unwrap_or_default();
+                let remap = |col: u32, name: &str| {
+                    let head = old.get(col as usize).map(|h| h.as_str()).unwrap_or(name);
+                    if col >= pivot::HAND { Some(col) } else { headers.iter().position(|h| h.eq_ignore_ascii_case(head)).map(|i| i as u32) }
+                };
                 self.with_pivot(|p, _| {
-                    // keep fields whose names still exist, at their new columns
-                    let remap = |name: &str| headers.iter().position(|h| h == name).map(|i| i as u32);
                     for list in [&mut p.rows, &mut p.cols, &mut p.filters] {
-                        list.retain_mut(|f| match remap(&f.name) {
-                            Some(c) => {
-                                f.col = c;
-                                true
-                            }
-                            None => false,
-                        });
+                        list.retain_mut(|f| remap(f.col, &f.name).map(|c| f.col = c).is_some());
+                    }
+                    p.values.retain_mut(|v| remap(v.col, "").map(|c| v.col = c).is_some());
+                    p.items.retain_mut(|i| remap(i.col, "").map(|c| i.col = c).is_some());
+                    for k in (0..p.hands.len()).rev() {
+                        if k >= p.hands.len() || p.hands[k].base >= pivot::HAND {
+                            continue;
+                        }
+                        match remap(p.hands[k].base, "") {
+                            Some(c) => p.hands[k].base = c,
+                            None => p.remove_hand(k),
+                        }
                     }
                     p.source = r.clone();
+                    p.named = named.clone();
                 });
-                // value fields are matched by their source column's heading
-                if let Some(pi) = self.active_pivot() {
-                    let si = self.wb.active;
-                    let mut p = self.wb.sheets[si].pivots[pi].clone();
-                    p.values.retain_mut(|v| {
-                        let field = v.name.split(" of ").last().unwrap_or("").to_string();
-                        match headers.iter().position(|h| *h == field) {
-                            Some(c) => {
-                                v.col = c as u32;
-                                true
-                            }
-                            None => false,
-                        }
-                    });
-                    self.wb.sheets[si].pivots[pi] = p;
-                    self.refresh_pivot_ui(si, pi);
+            }
+            "pivot-item-name" => self.pivot_item_named(text.trim()),
+            "pivot-page-wrap" => {
+                let Some(n) = text.trim().parse::<u32>().ok().filter(|n| *n < 256) else {
+                    self.message("Tabula", "Enter a whole number, or 0 to have them all together.");
+                    return true;
+                };
+                self.with_pivot(|p, _| p.page_wrap = n);
+            }
+            "pivot-group-name" => {
+                if !self.pivot_group_named(text.trim()) {
+                    return true;
                 }
             }
             "pivot-name" => {
@@ -1635,28 +1967,48 @@ impl App {
     }
 }
 
-fn remove_at(p: &mut Pivot, a: Area, i: usize) {
+fn list_of(p: &Pivot, a: Area) -> &Vec<pivot::PField> {
     match a {
-        Area::Filters => {
-            if i < p.filters.len() {
-                p.filters.remove(i);
-            }
+        Area::Filters => &p.filters,
+        Area::Columns => &p.cols,
+        _ => &p.rows,
+    }
+}
+
+/// The fields of a label area.
+fn fields_of(p: &mut Pivot, a: Area) -> &mut Vec<pivot::PField> {
+    match a {
+        Area::Filters => &mut p.filters,
+        Area::Columns => &mut p.cols,
+        _ => &mut p.rows,
+    }
+}
+
+/// Puts one of the source's columns at a place in an area.
+fn put_field(p: &mut Pivot, src: &pivot::SourceData, col: u32, a: Area, at: usize) {
+    if a == Area::Values {
+        p.add(src, col, a, Some(at));
+        return;
+    }
+    if col >= pivot::CALC {
+        return;
+    }
+    p.add(src, col, a, None);
+    if let Some(i) = p.chips(a).iter().position(|c| c.as_ref().is_some_and(|f| f.col == col)) {
+        p.move_chip(a, i, a, at);
+    }
+}
+
+/// Takes away what's at a place in an area; taking away the values as a whole takes them all.
+fn remove_at(p: &mut Pivot, a: Area, i: usize) {
+    if a == Area::Values {
+        if i < p.values.len() {
+            p.values.remove(i);
         }
-        Area::Columns => {
-            if i < p.cols.len() {
-                p.cols.remove(i);
-            }
-        }
-        Area::Rows => {
-            if i < p.rows.len() {
-                p.rows.remove(i);
-            }
-        }
-        Area::Values => {
-            if i < p.values.len() {
-                p.values.remove(i);
-            }
-        }
+    } else if let Some(k) = p.field_at(a, i) {
+        fields_of(p, a).remove(k);
+    } else if i < p.chips(a).len() {
+        p.values.clear();
     }
 }
 
@@ -1668,13 +2020,10 @@ fn pivot_chart_range(res: &pivot::PivotResult, ar: u32, ac: u32, p: &Pivot) -> O
     }
     let top = ar + res.table_r + res.header_rows - 1;
     let mut bottom = ar + res.height - 1;
-    if p.grand_rows && !p.rows.is_empty() {
-        bottom = bottom.saturating_sub(1);
-    }
+    let grands = |l: &[pivot::AxisLine]| l.iter().filter(|x| x.kind == pivot::Line::Grand).count() as u32;
+    bottom = bottom.saturating_sub(grands(&res.row_items));
     let mut right = ac + res.width - 1;
-    if p.grand_cols && !p.cols.is_empty() {
-        right = right.saturating_sub(p.values.len() as u32);
-    }
+    right = right.saturating_sub(grands(&res.col_items));
     if bottom <= top || right < ac + res.label_cols {
         return None;
     }

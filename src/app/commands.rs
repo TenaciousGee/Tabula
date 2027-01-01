@@ -1,6 +1,6 @@
 //! Named commands (ribbon, menus, shortcuts) and popup menu definitions.
 
-use super::{App, EditMode, Pending, from_color, rgb};
+use super::{App, EditMode, Pending, from_color};
 use crate::{Dlg, MenuEntryVM, State};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use tabula::address::{MAX_COLS, MAX_ROWS, Range};
@@ -8,8 +8,8 @@ use tabula::formula::refs::Axis;
 use tabula::ops::{self, PasteOpts, PasteWhat};
 use tabula::workbook::*;
 
-const FONTS: &[&str] = &[
-    "Calibri", "Aptos Narrow", "Arial", "Cambria", "Candara", "Consolas", "Courier New", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana",
+pub(crate) const FONTS: &[&str] = &[
+    "Calibri", "Aptos Narrow", "Arial", "Cambria", "Candara", "Consolas", "Courier New", "Georgia", "IBM Plex Sans", "Inter", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana",
     "Carlito", "Liberation Sans", "Liberation Serif", "DejaVu Sans", "Noto Sans", "Noto Serif",
 ];
 const SIZES: &[&str] = &["8", "9", "10", "10.5", "11", "12", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"];
@@ -33,6 +33,8 @@ pub(crate) fn menu_icon(cmd: &str) -> &'static str {
         "paste-negative" => "paste-negative",
         "convert-text" => "convert-text",
         "text-to-columns" => "text-cols",
+        "track" => "track",
+        "flash-fill" => "flash-fill",
         "save-as" => "save-as",
         "page-break-preview" | "view-normal" => "page-break-preview",
         "break-insert" | "break-remove" | "breaks-reset" => "page-break",
@@ -40,7 +42,9 @@ pub(crate) fn menu_icon(cmd: &str) -> &'static str {
         "delete-cells-dialog" | "delete-cols" | "delete-rows" | "tab-delete" | "chart-delete" | "pv-delete" => "delete",
         "clear-contents" | "clear-formats" | "clear-all" | "pv-clear" | "filter-clear" => "clear",
         "filter-by-value" | "filter" => "filter",
-        "sort-az" | "sort-za" | "sort-dialog" => "sort",
+        "sort-az" => "sort-az",
+        "sort-za" => "sort-za",
+        "sort-dialog" => "sort",
         "format-cells" | "chart-format" => "format",
         "col-width" | "row-height" | "autofit-cols" | "autofit-rows" => "width",
         "hide-cols" | "hide-rows" | "tab-hide" => "hide-detail",
@@ -66,9 +70,13 @@ pub(crate) fn menu_icon(cmd: &str) -> &'static str {
         "palette-tab" => "colours",
         "print" | "print-dialog" => "print",
         "print-area-set" | "print-area-clear" | "print-area-add" => "print-area",
-        "edit-links" | "link-find" => "links",
+        "edit-links" | "link-find" | "link" | "link-open" => "links",
+        "link-remove" => "break-link",
         "freeze" | "freeze-panes" | "freeze-top-row" | "freeze-first-col" | "unfreeze" => "freeze",
         "find" | "replace" | "goto" | "goto-special" => "find",
+        "import" => "import",
+        "spelling" => "spelling",
+        "bloat" => "unused",
         "merge-center" | "merge-across" | "merge-cells" | "unmerge" => "merge",
         "calculate" | "calculate-sheet" | "calculate-full" => "calc",
         "insert-fn" => "func",
@@ -79,6 +87,10 @@ pub(crate) fn menu_icon(cmd: &str) -> &'static str {
 pub(crate) fn mi(label: &str, cmd: &str) -> MenuEntryVM {
     MenuEntryVM { label: label.into(), cmd: cmd.into(), separator: false, checked: false, shortcut: "".into(), icon: menu_icon(cmd).into(), ..Default::default() }
 }
+/// An entry with a list of its own beside it.
+pub(crate) fn fly(label: &str, list: &str) -> MenuEntryVM {
+    MenuEntryVM { submenu: list.into(), ..mi(label, "") }
+}
 pub(crate) fn mk(label: &str, cmd: &str, sc: &str) -> MenuEntryVM {
     MenuEntryVM { label: label.into(), cmd: cmd.into(), separator: false, checked: false, shortcut: sc.into(), icon: menu_icon(cmd).into(), ..Default::default() }
 }
@@ -86,6 +98,10 @@ pub(crate) fn mk(label: &str, cmd: &str, sc: &str) -> MenuEntryVM {
 pub(crate) fn off(mut e: MenuEntryVM, disabled: bool) -> MenuEntryVM {
     e.disabled = disabled;
     e
+}
+/// The lines of buttons (see menu_tools) at the top of a cell's context menu.
+fn format_row() -> MenuEntryVM {
+    MenuEntryVM { cmd: "@format-row".into(), ..Default::default() }
 }
 pub(crate) fn sep() -> MenuEntryVM {
     MenuEntryVM { label: "".into(), cmd: "".into(), separator: true, checked: false, shortcut: "".into(), icon: "".into(), ..Default::default() }
@@ -95,28 +111,32 @@ pub(crate) fn chk(label: &str, cmd: &str, on: bool) -> MenuEntryVM {
 }
 
 const FN_FINANCIAL: &[&str] = &["FV", "IPMT", "IRR", "NPER", "NPV", "PMT", "PPMT", "PV", "RATE", "SLN", "XIRR", "XNPV"];
-const FN_LOGICAL: &[&str] = &["AND", "FALSE", "IF", "IFERROR", "IFNA", "IFS", "NOT", "OR", "SWITCH", "TRUE", "XOR"];
+const FN_LOGICAL: &[&str] = &["AND", "FALSE", "IF", "IFERROR", "IFNA", "IFS", "LAMBDA", "LET", "NOT", "OR", "SWITCH", "TRUE", "XOR"];
 const FN_TEXT: &[&str] = &[
-    "CHAR", "CLEAN", "CODE", "CONCAT", "CONCATENATE", "DOLLAR", "EXACT", "FIND", "FIXED", "LEFT", "LEN", "LOWER", "MID", "NUMBERVALUE", "PROPER", "REPLACE", "REPT",
+    "ARRAYTOTEXT", "CHAR", "CLEAN", "CODE", "CONCAT", "CONCATENATE", "DOLLAR", "EXACT", "FIND", "FIXED", "FUZZYCOMPARE", "FUZZYDISTANCE", "FUZZYSCORE", "LEFT", "LEN", "LOWER", "MID", "NUMBERVALUE", "PROPER", "REPLACE", "REPT",
     "RIGHT", "SEARCH", "SUBSTITUTE", "T", "TEXT", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TEXTSPLIT", "TRIM", "UPPER", "VALUE",
 ];
 const FN_DATE: &[&str] = &[
     "DATE", "DATEDIF", "DATEVALUE", "DAY", "DAYS", "EDATE", "EOMONTH", "HOUR", "ISOWEEKNUM", "MINUTE", "MONTH", "NETWORKDAYS", "NOW", "SECOND", "TIME", "TIMEVALUE",
     "TODAY", "WEEKDAY", "WEEKNUM", "WORKDAY", "YEAR", "YEARFRAC",
 ];
-const FN_LOOKUP: &[&str] = &["ADDRESS", "CHOOSE", "COLUMN", "COLUMNS", "FILTER", "HLOOKUP", "INDEX", "INDIRECT", "LOOKUP", "MATCH", "OFFSET", "ROW", "ROWS", "SORT", "TRANSPOSE", "UNIQUE", "VLOOKUP", "XLOOKUP", "XMATCH"];
+const FN_LOOKUP: &[&str] = &["ADDRESS", "CHOOSE", "COLUMN", "COLUMNS", "FILTER", "FUZZYMATCH", "FUZZYSEARCH", "GROUPBY", "HLOOKUP", "HSTACK", "INDEX", "INDIRECT", "LOOKUP", "MATCH", "OFFSET", "ROW", "ROWS", "SORT", "TRANSPOSE", "UNIQUE", "VLOOKUP", "VSTACK", "XLOOKUP", "XMATCH"];
 const FN_MATH: &[&str] = &[
-    "ABS", "CEILING", "CEILING.MATH", "EVEN", "EXP", "FLOOR", "FLOOR.MATH", "INT", "LN", "LOG", "LOG10", "MOD", "MROUND", "ODD", "PI", "POWER", "PRODUCT", "RAND",
+    "ABS", "CEILING", "CEILING.MATH", "EVEN", "EXP", "FLOOR", "FLOOR.MATH", "INT", "LN", "LOG", "LOG10", "MOD", "MROUND", "ODD", "PERCENTOF", "PI", "POWER", "PRODUCT", "RAND",
     "RANDBETWEEN", "ROUND", "ROUNDDOWN", "ROUNDUP", "SEQUENCE", "SIGN", "SQRT", "SUBTOTAL", "SUM", "SUMIF", "SUMIFS", "SUMPRODUCT", "SUMSQ", "TRUNC",
 ];
 const FN_MORE: &[&str] = &[
     "AVERAGE", "AVERAGEA", "AVERAGEIF", "AVERAGEIFS", "COUNT", "COUNTA", "COUNTBLANK", "COUNTIF", "COUNTIFS", "LARGE", "MAX", "MAXIFS", "MEDIAN", "MIN", "MINIFS",
-    "MODE", "RANK.EQ", "SMALL", "STDEV.P", "STDEV.S", "VAR.P", "VAR.S", "DAVERAGE", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DSUM", "ISBLANK", "ISERR",
+    "MODE", "MODE.SNGL", "RANK.EQ", "SMALL", "STDEV.P", "STDEV.S", "VAR.P", "VAR.S", "DAVERAGE", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DSUM", "ISBLANK", "ISERR",
     "ISERROR", "ISEVEN", "ISFORMULA", "ISLOGICAL", "ISNA", "ISNONTEXT", "ISNUMBER", "ISODD", "ISTEXT", "N", "NA", "ERROR.TYPE",
 ];
 
 impl App {
     pub fn open_menu(&mut self, kind: &str, x: f32, y: f32) {
+        if kind == "cell-styles" {
+            self.open_cell_styles(x, y);
+            return;
+        }
         // Insert and Paste needs something copied, here or in another program
         let can_insert_paste = matches!(kind, "context-row" | "context-col")
             && (self.clip.is_some() || self.read_system_clipboard().0.map(|t| !t.trim().is_empty()).unwrap_or(false));
@@ -156,6 +176,7 @@ impl App {
                 sep(),
                 mi("More Borders…", "format-cells:border"),
             ],
+            "valign-all" => vec![mi("Top Align All Cells", "valign-all-top"), mi("Middle Align All Cells", "valign-all-middle"), mi("Bottom Align All Cells", "valign-all-bottom")],
             "merge" => vec![mi("Merge & Centre", "merge-center"), mi("Merge Across", "merge-across"), mi("Merge Cells", "merge-cells"), mi("Unmerge Cells", "unmerge")],
             "numfmt" => vec![
                 mi("General", "fmt-general"),
@@ -172,6 +193,25 @@ impl App {
                 sep(),
                 mi("More Number Formats…", "format-cells:number"),
             ],
+            "number-style" => {
+                let f = st_now.num_fmt.as_str();
+                let glyph = |mut m: MenuEntryVM, g: &str| {
+                    m.icon = g.into();
+                    m
+                };
+                vec![
+                    glyph(chk("Accounting (£)", "fmt-accounting", f == ACCOUNTING_GBP), "glyph-pound"),
+                    glyph(chk("Percent Style", "fmt-percent", f == "0%"), "glyph-percent"),
+                    glyph(chk("Comma Style", "fmt-comma", f == COMMA_STYLE), "glyph-comma"),
+                    sep(),
+                    mi("Accounting ($)", "fmt:_-$* #,##0.00_-;-$* #,##0.00_-;_-$* \"-\"??_-;_-@_-"),
+                    mi("Accounting (€)", "fmt:_-€* #,##0.00_-;-€* #,##0.00_-;_-€* \"-\"??_-;_-@_-"),
+                    mi("Accounting (¥)", "fmt:_-¥* #,##0_-;-¥* #,##0_-;_-¥* \"-\"_-;_-@_-"),
+                    sep(),
+                    chk("General", "fmt-general", f == "General"),
+                    mi("More Number Formats…", "format-cells:number"),
+                ]
+            }
             "currency" => vec![
                 mi("£ English (United Kingdom)", "fmt-accounting"),
                 mi("$ English (United States)", "fmt:_-$* #,##0.00_-;-$* #,##0.00_-;_-$* \"-\"??_-;_-@_-"),
@@ -180,28 +220,17 @@ impl App {
                 sep(),
                 mi("More Accounting Formats…", "format-cells:number"),
             ],
+            "cell-style" => vec![mi("Apply", "cs-apply"), mi("Modify…", "cs-modify"), mi("Duplicate…", "cs-duplicate"), mi("Delete", "cs-delete")],
             "cond" => vec![
-                mi("Highlight: Greater Than…", "cf:0:4"),
-                mi("Highlight: Less Than…", "cf:0:5"),
-                mi("Highlight: Between…", "cf:0:0"),
-                mi("Highlight: Equal To…", "cf:0:2"),
-                mi("Highlight: Text that Contains…", "cf:1:0"),
-                mi("Highlight: Duplicate Values…", "cf:4:0"),
+                fly("Highlight Cells Rules", "cf-highlight"),
+                fly("Top/Bottom Rules", "cf-top"),
                 sep(),
-                mi("Top 10 Items…", "cf:6:0"),
-                mi("Top 10%…", "cf:8:0"),
-                mi("Bottom 10 Items…", "cf:7:0"),
-                mi("Above Average…", "cf:10:0"),
-                mi("Below Average…", "cf:11:0"),
+                fly("Data Bars", "cf-bars"),
+                fly("Colour Scales", "cf-scales"),
+                fly("Icon Sets", "cf-icons"),
                 sep(),
-                mi("Data Bars", "cf-quick:databar"),
-                mi("Colour Scale: Green - Yellow - Red", "cf-quick:gyr"),
-                mi("Colour Scale: Red - Yellow - Green", "cf-quick:ryg"),
-                mi("Colour Scale: White - Green", "cf-quick:wg"),
-                sep(),
-                mi("New Rule…", "cf:0:4"),
-                mi("Clear Rules from Selected Cells", "cf-clear-sel"),
-                mi("Clear Rules from Entire Sheet", "cf-clear-sheet"),
+                mi("New Rule…", "cf-new"),
+                fly("Clear Rules", "cf-clear"),
                 mi("Manage Rules…", "cf-manage"),
             ],
             "insert" => vec![mi("Insert Cells…", "insert-cells-dialog"), mi("Insert Sheet Rows", "insert-rows"), mi("Insert Sheet Columns", "insert-cols"), sep(), mk("Insert Sheet", "new-sheet", "Shift+F11")],
@@ -219,6 +248,8 @@ impl App {
                 mi("Unhide Columns", "unhide-cols"),
                 sep(),
                 mi("Rename Sheet", "rename-sheet"),
+                mi("Move or Copy Sheet…", "sheet-move"),
+                mi("Export Sheet to New File…", "sheet-export"),
                 mi("Tab Colour…", "palette-tab"),
                 mi("Hide Sheet", "hide-sheet"),
                 mi("Unhide Sheet…", "unhide-sheet"),
@@ -226,18 +257,21 @@ impl App {
                 mk("Format Cells…", "format-cells", "Ctrl+1"),
             ],
             "autosum" => vec![mk("Sum", "autosum", "Alt+="), mi("Average", "autosum:AVERAGE"), mi("Count Numbers", "autosum:COUNT"), mi("Max", "autosum:MAX"), mi("Min", "autosum:MIN"), sep(), mi("More Functions…", "insert-function")],
-            "fill" => vec![mk("Down", "fill-down", "Ctrl+D"), mk("Right", "fill-right", "Ctrl+R"), mi("Up", "fill-up"), mi("Left", "fill-left")],
+            "fill" => vec![mk("Down", "fill-down", "Ctrl+D"), mk("Right", "fill-right", "Ctrl+R"), mi("Up", "fill-up"), mi("Left", "fill-left"), sep(), mk("Flash Fill", "flash-fill", "Ctrl+E")],
             "clear" => vec![mi("Clear All", "clear-all"), mi("Clear Formats", "clear-formats"), mk("Clear Contents", "clear-contents", "Delete")],
             "sortfilter" => vec![
                 mi("Sort A to Z", "sort-az"),
                 mi("Sort Z to A", "sort-za"),
                 mi("Custom Sort…", "sort-dialog"),
                 sep(),
-                MenuEntryVM { label: "Filter".into(), cmd: "filter".into(), separator: false, checked: sh.autofilter.is_some(), shortcut: "Ctrl+Shift+L".into(), icon: "filter".into(), ..Default::default() },
+                MenuEntryVM { label: "Filter".into(), cmd: "filter".into(), separator: false, checked: sh.filter_at(sh.cursor.0, sh.cursor.1).is_some() || sh.autofilter.is_some(), shortcut: "Ctrl+Shift+L".into(), icon: "filter".into(), ..Default::default() },
                 mi("Clear", "filter-clear"),
                 mi("Reapply", "filter-reapply"),
             ],
             "find" => vec![mk("Find…", "find", "Ctrl+F"), mk("Replace…", "replace", "Ctrl+H"), mk("Go To…", "goto", "Ctrl+G")],
+            "import" => self.import_menu(),
+            k if k.starts_with("import-col:") => self.import_col_menu(k[11..].parse().unwrap_or(0)),
+            "focus-cell" => self.focus_menu(),
             "group" => vec![mk("Group…", "group", "Alt+Shift+→")],
             "ungroup" => vec![mk("Ungroup…", "ungroup", "Alt+Shift+←"), mi("Clear Outline", "clear-outline")],
             "freeze" => vec![
@@ -246,7 +280,7 @@ impl App {
                 mi("Freeze First Column", "freeze-first-col"),
             ],
             "context-cell" | "context-col" | "context-row" => {
-                let mut v = vec![mk("Cut", "cut", "Ctrl+X"), mk("Copy", "copy", "Ctrl+C"), MenuEntryVM { label: "Paste Options:".into(), cmd: "@paste-row".into(), ..Default::default() }, mk("Paste Special…", "paste-special", "Ctrl+Alt+V"), sep(), mi("Convert to Text", "convert-text"), sep()];
+                let mut v = vec![format_row(), sep(), mk("Cut", "cut", "Ctrl+X"), mk("Copy", "copy", "Ctrl+C"), MenuEntryVM { label: "Paste Options:".into(), cmd: "@paste-row".into(), ..Default::default() }, mk("Paste Special…", "paste-special", "Ctrl+Alt+V"), sep(), mi("Convert to Text", "convert-text"), sep()];
                 match kind {
                     "context-col" => {
                         v.extend([mi("Insert", "insert-cols"), off(mi("Insert and Paste", "insert-paste-cols"), !can_insert_paste), mi("Delete", "delete-cols"), mi("Clear Contents", "clear-contents"), sep(), mi("Format Cells…", "format-cells"), mi("Column Width…", "col-width"), mi("Hide", "hide-cols"), mi("Unhide", "unhide-cols"), sep(), mi("Group", "group")]);
@@ -274,6 +308,17 @@ impl App {
                             v.push(mk("New Note", "note-new", "Shift+F2"));
                         }
                         v.push(chk("Show All Notes", "notes-show-all", self.show_all_notes));
+                        v.push(mi("Track Calculation…", "track"));
+                        v.push(sep());
+                        let (r, c) = self.cursor();
+                        if self.wb.sheet().link_at(r, c).is_some() {
+                            v.extend([mk("Edit Link…", "link", "Ctrl+K"), mi("Open Link", "link-open"), mi("Remove Link", "link-remove")]);
+                        } else {
+                            if tabula::weblinks::follow(&self.wb, self.wb.active, r, c).is_some() {
+                                v.push(mi("Open Link", "link-open"));
+                            }
+                            v.push(mk("Link…", "link", "Ctrl+K"));
+                        }
                     }
                 }
                 if self.pbp_on() {
@@ -283,12 +328,44 @@ impl App {
             }
             "tab" => {
                 let any_hidden = self.wb.sheets.iter().any(|s| s.hidden);
-                let mut v = vec![mi("Insert Sheet", "new-sheet"), mi("Delete", "tab-delete"), mi("Rename", "tab-rename"), mi("Duplicate", "tab-duplicate"), mi("Move Left", "tab-move-left"), mi("Move Right", "tab-move-right"), mi("Tab Colour…", "palette-tab"), sep(), mi("Hide", "tab-hide")];
+                let many = self.tabs_selected().len() > 1;
+                let mut v = vec![
+                    mi("Insert Sheet", "new-sheet"),
+                    mi(if many { "Delete Sheets" } else { "Delete" }, "tab-delete"),
+                    off(mi("Rename", "tab-rename"), many),
+                    mi("Duplicate", "tab-duplicate"),
+                    mi("Move or Copy…", "sheet-move"),
+                    mi("Export to New File…", "sheet-export"),
+                    mi("Move Left", "tab-move-left"),
+                    mi("Move Right", "tab-move-right"),
+                    mi("Tab Colour…", "palette-tab"),
+                    sep(),
+                    off(mi(if sh.protected() { "Unprotect Sheet…" } else { "Protect Sheet…" }, "protect-sheet"), many),
+                    sep(),
+                    mi(if many { "Hide Sheets" } else { "Hide" }, "tab-hide"),
+                ];
                 if any_hidden {
                     v.push(mi("Unhide…", "unhide-sheet"));
                 }
                 v.push(sep());
+                if self.visible_sheets().len() > 1 {
+                    v.push(mi("Select All Sheets", "tabs-all"));
+                }
+                if many {
+                    v.push(mi("Ungroup Sheets", "tabs-one"));
+                }
                 v.push(mi("Go To Sheet…", "sheet-list"));
+                v
+            }
+            "names" | "goto-names" => {
+                let to = if kind == "names" { "use-name" } else { "goto-name" };
+                let cells = |n: &String| kind == "names" || tabula::names::area(&self.wb, self.wb.active, n).is_some();
+                let mut v: Vec<MenuEntryVM> = self.usable_names().iter().filter(|n| cells(n)).map(|n| mi(n, &format!("{}:{}", to, n))).collect();
+                if v.is_empty() {
+                    v.push(mi("Define Name…", "name-define"));
+                } else {
+                    v.extend([sep(), mk("Name Manager…", "name-manager", "Ctrl+F3")]);
+                }
                 v
             }
             k if k.starts_with("fn:") => {
@@ -303,31 +380,106 @@ impl App {
                 };
                 list.iter().map(|f| mi(f, &format!("insert-fn:{}", f))).collect()
             }
+            k if k.starts_with("slicer") => self.slicer_menu(k),
             k => self.object_menu(k),
         };
-        let items = if kind == "context-cell" && self.active_pivot().is_some() {
-            let mut v = self.object_menu("pivot-context");
-            v.extend(items);
+        let mut items = if kind == "context-cell" && self.active_pivot().is_some() {
+            // (most of a cell's own menu can't be done to a report's cells)
+            let mut v = vec![format_row(), sep()];
+            v.extend(self.object_menu("pivot-context"));
+            v.extend(items.into_iter().filter(|m| m.separator || matches!(m.cmd.as_str(), "copy" | "format-cells" | "link-open") || m.cmd.starts_with("note")));
+            v.dedup_by(|a, b| a.separator && b.separator);
+            if v.last().is_some_and(|m| m.separator) {
+                v.pop();
+            }
             v
         } else {
             items
         };
+        // its own lines of buttons, or none and the line under them
+        if items.first().is_some_and(|m| m.cmd == "@format-row") && !self.push_menu_tools() {
+            items.drain(..2);
+        }
         if items.is_empty() {
             return;
         }
         let ui = self.ui();
         let st = ui.global::<State>();
+        // a list from the context menu's formatting buttons opens in front of it
+        if st.get_menu_open() && !kind.starts_with("context-") && slint::Model::row_data(&st.get_menu_items(), 0).is_some_and(|m| m.cmd == "@format-row") {
+            st.set_sub_items(ModelRc::new(VecModel::from(items)));
+            st.set_sub_x(x);
+            st.set_sub_y(y);
+            st.set_sub_open(true);
+            return;
+        }
+        st.set_sub_open(false);
+        st.set_fly("".into());
         st.set_menu_items(ModelRc::new(VecModel::from(items)));
         st.set_menu_x(x);
         st.set_menu_y(y);
         st.set_menu_open(true);
     }
 
+    /// The list or gallery beside a menu's entry.
+    pub fn open_fly(&mut self, kind: &str, left: f32, right: f32, y: f32) {
+        let in_table = self.wb.sheet().table_at(self.wb.sheet().cursor.0, self.wb.sheet().cursor.1).is_some();
+        let items = match kind {
+            "cf-highlight" => vec![
+                mi("Greater Than…", "cfq:>"),
+                mi("Less Than…", "cfq:<"),
+                mi("Between…", "cfq:between"),
+                mi("Equal To…", "cfq:="),
+                mi("Text that Contains…", "cfq:text"),
+                mi("A Date Occurring…", "cfq:date"),
+                mi("Duplicate Values…", "cfq:dup"),
+                sep(),
+                mi("More Rules…", "cf-contain-more"),
+            ],
+            "cf-top" => vec![
+                mi("Top 10 Items…", "cfq:top"),
+                mi("Top 10%…", "cfq:top%"),
+                mi("Bottom 10 Items…", "cfq:bottom"),
+                mi("Bottom 10%…", "cfq:bottom%"),
+                mi("Above Average…", "cfq:above"),
+                mi("Below Average…", "cfq:below"),
+                sep(),
+                mi("More Rules…", "cf-top-more"),
+            ],
+            "cf-bars" => vec![mi("More Rules…", "cf-bar-more")],
+            "cf-scales" => vec![mi("More Rules…", "cf-scale-more")],
+            "cf-icons" => vec![mi("More Rules…", "cf-icon-more")],
+            "cf-clear" => vec![
+                mi("Clear Rules from Selected Cells", "cf-clear-sel"),
+                mi("Clear Rules from Entire Sheet", "cf-clear-sheet"),
+                off(mi("Clear Rules from This Table", "cf-clear-table"), !in_table),
+            ],
+            _ => vec![],
+        };
+        let ui = self.ui();
+        let st = ui.global::<State>();
+        st.set_fly_items(ModelRc::new(VecModel::from(items)));
+        st.set_fly_gallery(ModelRc::new(VecModel::from(self.cond_gallery(kind).unwrap_or_default())));
+        st.set_fly_x(right);
+        st.set_fly_left(left);
+        st.set_fly_y(y);
+        st.set_fly(kind.into());
+    }
+
     pub fn open_palette(&mut self, target: &str, x: f32, y: f32) {
         let __ui = self.ui();
         let st = __ui.global::<State>();
         st.set_palette_target(target.into());
-        st.set_palette_auto_text(if target == "font" || target.starts_with("chart:") { "Automatic".into() } else { "No Fill".into() });
+        self.refresh_palette();
+        st.set_palette_auto_text(
+            match target {
+                "fill" => "No Fill",
+                "tab" => "No Colour",
+                t if t.starts_with("ce-") || t.starts_with("cb-") => "",
+                _ => "Automatic",
+            }
+            .into(),
+        );
         st.set_palette_x(x);
         st.set_palette_y(y);
         st.set_palette_open(true);
@@ -337,9 +489,14 @@ impl App {
         let rgbv = from_color(c);
         let none = target.ends_with(":none");
         let target = target.trim_end_matches(":none");
+        // (after the change, so that undoing it leaves the recent colours be)
+        let recent = (!none).then_some(rgbv & 0xFFFFFF);
         if let Some(key) = target.strip_prefix("chart:") {
             let v = if none { "auto".to_string() } else { format!("#{:06X}", rgbv & 0xFFFFFF) };
             self.fmt_set(key, &v);
+            if let Some(c) = recent {
+                self.note_colour(c);
+            }
             return;
         }
         match target {
@@ -357,23 +514,39 @@ impl App {
             }
             "tab" => {
                 self.checkpoint();
-                let i = self.tab_menu_index.min(self.wb.sheets.len() - 1);
-                self.wb.sheets[i].tab_color = if none { None } else { Some(rgbv) };
+                for i in self.tabs_selected() {
+                    self.wb.sheets[i].tab_color = if none { None } else { Some(rgbv) };
+                }
             }
-            "cf-c1" => self.ui().global::<Dlg>().set_cf_c1(c),
-            "cf-c2" => self.ui().global::<Dlg>().set_cf_c2(c),
-            "cf-c3" => self.ui().global::<Dlg>().set_cf_c3(c),
+            "ce-c1" => self.ui().global::<Dlg>().set_ce_c1(c),
+            "ce-c2" => self.ui().global::<Dlg>().set_ce_c2(c),
+            "ce-c3" => self.ui().global::<Dlg>().set_ce_c3(c),
+            "cb-color" => self.ui().global::<Dlg>().set_cb_color(c),
+            "cb-border-color" => self.ui().global::<Dlg>().set_cb_border_color(c),
+            "cb-neg-color" => self.ui().global::<Dlg>().set_cb_neg_color(c),
+            "cb-neg-border-color" => self.ui().global::<Dlg>().set_cb_neg_border_color(c),
+            "cb-axis-color" => self.ui().global::<Dlg>().set_cb_axis_color(c),
             _ => {}
+        }
+        if let Some(c) = recent {
+            self.note_colour(c);
         }
         self.refresh();
     }
 
     pub fn style_cmd(&mut self, f: impl Fn(&mut Style)) {
         self.checkpoint();
+        self.style_cmd_quiet(f);
+    }
+
+    /// The same, as part of a change that can already be undone.
+    pub fn style_cmd_quiet(&mut self, f: impl Fn(&mut Style)) {
         let si = self.wb.active;
+        let fit = self.rows_to_fit();
         for sel in self.sel_areas() {
             ops::modify_style(&mut self.wb, si, sel, &f);
         }
+        self.fit_rows(fit);
         self.wb.dirty = true;
     }
 
@@ -478,6 +651,9 @@ impl App {
 
     fn insert_delete_rows_cols(&mut self, rows: bool, insert: bool) {
         let sel = self.sel();
+        if !self.may_insert_delete(rows, insert, sel) {
+            return;
+        }
         self.checkpoint();
         let si = self.wb.active;
         if rows {
@@ -487,12 +663,18 @@ impl App {
             let n = sel.cols() as i64;
             tabula::ops::insert_delete(&mut self.wb, si, Axis::Cols, sel.c1, if insert { n } else { -n });
         }
+        // (what protection allows here was settled first)
+        self.guard_due = false;
         self.after_change();
     }
 
     /// Insert and Paste (right-click a row or column heading): makes room for what was copied,
     /// as many rows (or columns) as it has, at the clicked row (or column), and pastes it there.
     fn insert_and_paste(&mut self, rows: bool) {
+        if self.wb.sheet().protected() {
+            self.refuse();
+            return;
+        }
         let si = self.wb.active;
         let sel = self.sel();
         let at = if rows { sel.r1 } else { sel.c1 };
@@ -512,11 +694,9 @@ impl App {
             // the copied cells moved too if they were below (or right of) the new ones
             if clip.src_sheet == si {
                 if rows && clip.range.r1 >= at {
-                    clip.range.r1 += n;
-                    clip.range.r2 += n;
+                    clip.moved_by(n, 0);
                 } else if !rows && clip.range.c1 >= at {
-                    clip.range.c1 += n;
-                    clip.range.c2 += n;
+                    clip.moved_by(0, n);
                 }
             }
             let dest = if rows { Range::cell(at, clip.range.c1) } else { Range::cell(clip.range.r1, at) };
@@ -566,9 +746,13 @@ impl App {
                 let src = Range::new(sel.r1, sel.c1, band_end, sel.c2);
                 let clip = ops::copy(&self.wb, si, src, true);
                 ops::paste(&mut self.wb, &clip, si, Range::cell((sel.r1 + n).min(MAX_ROWS - 1), sel.c1), PasteOpts::default());
+                // the new cells get the rules of those above (or, at the top, those moved down)
+                let like = if sel.r1 > 0 { sel.r1 - 1 } else { (sel.r1 + n).min(MAX_ROWS - 1) };
+                tabula::carry::spread(&mut self.wb, si, Range::new(like, sel.c1, like, sel.c2), sel);
             } else {
                 ops::clear_contents(&mut self.wb, si, sel);
                 ops::clear_formats(&mut self.wb, si, sel);
+                tabula::carry::clear(&mut self.wb.sheets[si], sel);
                 if sel.r2 + 1 < band_end {
                     let src = Range::new(sel.r2 + 1, sel.c1, band_end, sel.c2);
                     let clip = ops::copy(&self.wb, si, src, true);
@@ -582,9 +766,12 @@ impl App {
                 let src = Range::new(sel.r1, sel.c1, sel.r2, band_end);
                 let clip = ops::copy(&self.wb, si, src, true);
                 ops::paste(&mut self.wb, &clip, si, Range::cell(sel.r1, (sel.c1 + n).min(MAX_COLS - 1)), PasteOpts::default());
+                let like = if sel.c1 > 0 { sel.c1 - 1 } else { (sel.c1 + n).min(MAX_COLS - 1) };
+                tabula::carry::spread(&mut self.wb, si, Range::new(sel.r1, like, sel.r2, like), sel);
             } else {
                 ops::clear_contents(&mut self.wb, si, sel);
                 ops::clear_formats(&mut self.wb, si, sel);
+                tabula::carry::clear(&mut self.wb.sheets[si], sel);
                 if sel.c2 + 1 < band_end {
                     let src = Range::new(sel.r1, sel.c2 + 1, sel.r2, band_end);
                     let clip = ops::copy(&self.wb, si, src, true);
@@ -617,6 +804,9 @@ impl App {
                 self.marquee = false;
             }
             self.set_selection((out.r1, out.c1), (out.r2, out.c2), (out.r1, out.c1));
+            if !matches!(opts.what, PasteWhat::Formats | PasteWhat::ColumnWidths | PasteWhat::Validation) {
+                tabula::tables::after_entry(&mut self.wb, si, out);
+            }
             self.after_change();
         } else {
             // from another program: a table (Word, LibreOffice, a web page) keeps its rows and
@@ -641,6 +831,7 @@ impl App {
             for r in multi {
                 self.autofit_row(r);
             }
+            tabula::tables::after_entry(&mut self.wb, si, out);
             self.after_change();
             self.widen_for_numbers(out.r1, out.r2, out.c1, out.c2);
         }
@@ -714,7 +905,7 @@ impl App {
     fn sort_quick(&mut self, asc: bool) {
         let si = self.wb.active;
         let sel = self.sel();
-        let (region, header) = if let Some(af) = self.wb.sheet().autofilter.clone().filter(|a| a.range.contains(sel.r1, sel.c1)) {
+        let (region, header) = if let Some(af) = self.wb.sheet().filter_at(sel.r1, sel.c1).cloned() {
             (af.range, true)
         } else {
             let reg = ops::data_region(self.wb.sheet(), sel);
@@ -767,10 +958,14 @@ impl App {
         let si = self.wb.active;
         let ui = self.ui();
         let st = ui.global::<State>();
-        if !cmd.starts_with("dialog") && cmd != "edit-commit" && cmd != "edit-cancel" && self.edit.is_some() && !cmd.starts_with("insert-fn:") && cmd != "insert-function" && cmd != "fn-ok" {
+        if !cmd.starts_with("dialog") && cmd != "edit-commit" && cmd != "edit-cancel" && self.edit.is_some() && !cmd.starts_with("insert-fn:") && !cmd.starts_with("use-name:") && cmd != "insert-function" && cmd != "fn-ok" {
             self.commit_edit(0, 0, false);
         }
         self.status.clear();
+        if matches!(cmd, "sort-az" | "sort-za" | "sort-dialog" | "sort-ok" | "flt-sort-az" | "flt-sort-za") && !self.may(tabula::protect::Allow::Sort) {
+            self.refresh();
+            return;
+        }
         let repeatable = ["bold", "italic", "underline", "strike", "fill-last", "font-color-last", "wrap", "merge-center", "insert-rows", "insert-cols", "delete-rows", "delete-cols"];
         if repeatable.contains(&cmd) || cmd.starts_with("fmt") || cmd.starts_with("align") || cmd.starts_with("valign") {
             self.last_action = Some(cmd.to_string());
@@ -796,6 +991,7 @@ impl App {
             "paste-widths" => self.do_paste(PasteOpts { what: PasteWhat::ColumnWidths, ..Default::default() }),
             "paste-special" => self.open_dialog("paste-special"),
             "paste-values-formats" => self.do_paste(PasteOpts { what: PasteWhat::ValuesAndFormats, ..Default::default() }),
+            "flash-fill" => self.flash_fill(),
             "convert-text" => {
                 self.checkpoint();
                 let sel = self.sel();
@@ -848,6 +1044,17 @@ impl App {
             "valign-top" => self.style_cmd(|s| s.v_align = VAlign::Top),
             "valign-middle" => self.style_cmd(|s| s.v_align = VAlign::Center),
             "valign-bottom" => self.style_cmd(|s| s.v_align = VAlign::Bottom),
+            "valign-all-top" | "valign-all-middle" | "valign-all-bottom" => {
+                let (to, name) = match cmd {
+                    "valign-all-top" => (VAlign::Top, "top"),
+                    "valign-all-middle" => (VAlign::Center, "middle"),
+                    _ => (VAlign::Bottom, "bottom"),
+                };
+                self.checkpoint();
+                self.wb.restyle_all(|s| s.v_align = to);
+                self.wb.dirty = true;
+                self.status = format!("Every cell on {} aligned to the {}", if self.wb.sheets.len() == 1 { "the sheet".to_string() } else { format!("all {} sheets", self.wb.sheets.len()) }, name);
+            }
             "wrap" => self.toggle_style(|s| s.wrap, |s, v| s.wrap = v),
             "indent-inc" => self.style_cmd(|s| {
                 s.indent = (s.indent + 1).min(15);
@@ -912,7 +1119,7 @@ impl App {
                 for sel in self.sel_areas() {
                     ops::clear_contents(&mut self.wb, si, sel);
                     ops::clear_formats(&mut self.wb, si, sel);
-                    self.wb.sheet_mut().merges.retain(|m| m.intersect(&sel).is_none());
+                    tabula::carry::clear(self.wb.sheet_mut(), sel);
                 }
                 self.after_change();
             }
@@ -1070,47 +1277,6 @@ impl App {
                 self.wb.active = at;
                 self.after_change();
             }
-            "delete-sheet" | "tab-delete" => {
-                let i = if cmd == "tab-delete" { self.tab_menu_index } else { si };
-                if self.wb.sheets.len() <= 1 {
-                    self.message("Tabula", "A workbook must contain at least one visible worksheet.");
-                } else {
-                    self.checkpoint();
-                    let name = self.wb.sheets[i].name.clone();
-                    self.wb.sheets.remove(i);
-                    for s in self.wb.sheets.iter_mut() {
-                        s.cells.for_each_mut(|_, cell| {
-                            if let Some(f) = &cell.formula {
-                                let nf = tabula::formula::refs::invalidate_sheet(f, &name);
-                                if nf != *f {
-                                    cell.ast = tabula::formula::parse(&nf).ok().map(std::sync::Arc::new);
-                                    cell.formula = Some(nf);
-                                }
-                            }
-                        });
-                    }
-                    self.wb.active = self.wb.active.min(self.wb.sheets.len() - 1);
-                    self.after_change();
-                }
-            }
-            "tab-duplicate" => {
-                self.checkpoint();
-                let i = self.tab_menu_index.min(self.wb.sheets.len() - 1);
-                let mut copy = self.wb.sheets[i].clone();
-                copy.name = self.wb.unique_sheet_name(&format!("{} (2)", self.wb.sheets[i].name));
-                self.wb.sheets.insert(i + 1, copy);
-                self.wb.active = i + 1;
-                self.after_change();
-            }
-            "tab-move-left" | "tab-move-right" => {
-                let i = self.tab_menu_index.min(self.wb.sheets.len() - 1);
-                let j = if cmd == "tab-move-left" { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < self.wb.sheets.len()) };
-                if let Some(j) = j {
-                    self.checkpoint();
-                    self.wb.sheets.swap(i, j);
-                    self.wb.active = j;
-                }
-            }
             "next-sheet" | "prev-sheet" => {
                 let vis = self.visible_sheets();
                 if let Some(p) = vis.iter().position(|i| *i == si) {
@@ -1131,16 +1297,6 @@ impl App {
                 d.set_sheets_sel(vis.iter().position(|i| *i == si).unwrap_or(0) as i32);
                 self.sheet_list = vis;
                 self.set_dialog("sheets");
-            }
-            "hide-sheet" | "tab-hide" => {
-                let i = if cmd == "tab-hide" { self.tab_menu_index.min(self.wb.sheets.len() - 1) } else { si };
-                if self.visible_sheets().len() <= 1 {
-                    self.message("Tabula", "A workbook must contain at least one visible worksheet.");
-                } else {
-                    self.checkpoint();
-                    self.wb.sheets[i].hidden = true;
-                    self.fix_active_visible();
-                }
             }
             "unhide-sheet" => {
                 let hidden: Vec<usize> = (0..self.wb.sheets.len()).filter(|i| self.wb.sheets[*i].hidden).collect();
@@ -1238,22 +1394,22 @@ impl App {
             }
             "show-formulas" => self.show_formulas = !self.show_formulas,
             "calculate" | "calculate-sheet" => {
-                self.wb.recalc_now();
                 self.status = "Calculated".into();
+                self.run_calc(super::calc::CalcKind::Now);
             }
             "calculate-full" => {
-                self.wb.recalc_full();
                 self.status = "Calculated every formula".into();
+                self.run_calc(super::calc::CalcKind::Full);
             }
             "calc-iterate" => {
                 self.checkpoint();
                 self.wb.iterate = !self.wb.iterate;
-                self.wb.recalc_full();
+                self.run_calc(super::calc::CalcKind::Full);
                 self.status = if self.wb.iterate { format!("Iterative calculation on (up to {} times, until changes are under {})", self.wb.iterate_count, self.wb.iterate_delta) } else { "Iterative calculation off".into() };
             }
             "calc-auto" => {
                 self.wb.manual_calc = false;
-                self.wb.recalc_now();
+                self.run_calc(super::calc::CalcKind::Now);
                 self.wb.dirty = true;
                 self.status = "Calculation: Automatic".into();
             }
@@ -1271,7 +1427,13 @@ impl App {
                 self.status = if on { "Filter applied: use the drop-down arrows in the header row".into() } else { String::new() };
             }
             "filter-clear" => {
-                if let Some(af) = self.wb.sheet_mut().autofilter.as_mut() {
+                self.checkpoint();
+                let (r, c) = self.cursor();
+                let sh = self.wb.sheet_mut();
+                // the table's the cell is in; otherwise the sheet's own
+                if let Some(af) = sh.filter_at_mut(r, c) {
+                    af.filters.clear();
+                } else if let Some(af) = sh.autofilter.as_mut() {
                     af.filters.clear();
                 }
                 ops::apply_filters(&mut self.wb, si);
@@ -1279,30 +1441,34 @@ impl App {
             "filter-reapply" => ops::apply_filters(&mut self.wb, si),
             "filter-by-value" => {
                 let (r, c) = self.cursor();
-                if self.wb.sheet().autofilter.is_none() {
+                if self.wb.sheet().filter_at(r, c).is_none() {
                     let sel = Range::cell(r, c);
                     ops::toggle_autofilter(&mut self.wb, si, sel);
                 }
                 let key = self.wb.display(si, r, c).text.trim().to_lowercase();
-                if let Some(af) = self.wb.sheet_mut().autofilter.as_mut() {
+                if let Some(af) = self.wb.sheet_mut().filter_at_mut(r, c) {
                     af.filters.insert(c, ColFilter::Values([key].into_iter().collect()));
                 }
                 ops::apply_filters(&mut self.wb, si);
             }
             "group" | "ungroup" => {
                 let ungroup = cmd == "ungroup";
-                match self.select_group_targets() {
-                    Some((rows, lo, hi)) => {
-                        self.checkpoint();
-                        ops::group(self.wb.sheet_mut(), rows, lo, hi, ungroup);
-                    }
-                    None => {
-                        let d = ui.global::<Dlg>();
-                        d.set_input_choices(ModelRc::new(VecModel::from(vec!["Rows".into(), "Columns".into()])));
-                        d.set_input_choice(0);
-                        d.set_input_title(if ungroup { "Ungroup".into() } else { "Group".into() });
-                        self.input_purpose = cmd.to_string();
-                        self.set_dialog("input");
+                if self.active_pivot().is_some() {
+                    self.pivot_group(ungroup);
+                } else {
+                    match self.select_group_targets() {
+                        Some((rows, lo, hi)) => {
+                            self.checkpoint();
+                            ops::group(self.wb.sheet_mut(), rows, lo, hi, ungroup);
+                        }
+                        None => {
+                            let d = ui.global::<Dlg>();
+                            d.set_input_choices(ModelRc::new(VecModel::from(vec!["Rows".into(), "Columns".into()])));
+                            d.set_input_choice(0);
+                            d.set_input_title(if ungroup { "Ungroup".into() } else { "Group".into() });
+                            self.input_purpose = cmd.to_string();
+                            self.set_dialog("input");
+                        }
                     }
                 }
             }
@@ -1378,33 +1544,6 @@ impl App {
                     self.style_cmd(move |s| s.font_size = t.clamp(10, 4090));
                 }
             }
-            c if c.starts_with("cf:") => {
-                let parts: Vec<&str> = c[3..].split(':').collect();
-                let t: i32 = parts.first().and_then(|x| x.parse().ok()).unwrap_or(0);
-                let op: i32 = parts.get(1).and_then(|x| x.parse().ok()).unwrap_or(4);
-                self.open_cf_dialog(t, op);
-            }
-            c if c.starts_with("cf-quick:") => {
-                let sel = self.sel();
-                let rule = match &c[9..] {
-                    "databar" => CfRule::DataBar { color: 0x638EC6 },
-                    "gyr" => CfRule::ColorScale3 { min: 0x63BE7B, mid: 0xFFEB84, max: 0xF8696B },
-                    "ryg" => CfRule::ColorScale3 { min: 0xF8696B, mid: 0xFFEB84, max: 0x63BE7B },
-                    _ => CfRule::ColorScale2 { min: 0xFFFFFF, max: 0x63BE7B },
-                };
-                self.checkpoint();
-                self.wb.sheet_mut().cond_formats.push(CondFormat { range: sel, rule, format: CfFormat { fill: None, font_color: None, bold: false, italic: false }, stop_if_true: false });
-            }
-            "cf-clear-sel" => {
-                self.checkpoint();
-                let sel = self.sel();
-                self.wb.sheet_mut().cond_formats.retain(|cf| cf.range.intersect(&sel).is_none());
-            }
-            "cf-clear-sheet" => {
-                self.checkpoint();
-                self.wb.sheet_mut().cond_formats.clear();
-            }
-            "cf-manage" => self.open_dialog("cond-manage"),
             "save" => {
                 self.save(false);
             }
@@ -1442,7 +1581,7 @@ impl App {
             "edit-commit" => self.commit_edit(0, 0, false),
             "edit-cancel" => self.cancel_edit(),
             _ => {
-                if !self.object_command(cmd) && !self.dialog_command(cmd) {
+                if !self.name_command(cmd) && !self.link_command(cmd) && !self.protect_command(cmd) && !self.autosave_command(cmd) && !self.table_command(cmd) && !self.styles_command(cmd) && !self.cond_command(cmd) && !self.sheets_command(cmd) && !self.track_command(cmd) && !self.slicer_command(cmd) && !self.object_command(cmd) && !self.dialog_command(cmd) {
                     self.status = format!("Unknown command: {}", cmd);
                 }
             }
@@ -1451,25 +1590,7 @@ impl App {
     }
 
     pub fn insert_function_text(&mut self, f: &str) {
-        let __ui = self.ui();
-        let st = __ui.global::<State>();
-        if self.edit.is_some() {
-            let mut t = self.edit_text();
-            let caret = (st.get_edit_cursor().max(0) as usize).min(t.len());
-            let ins = format!("{}(", f);
-            if !t.starts_with('=') {
-                t = format!("={}", t);
-            }
-            let caret = caret.max(1);
-            t.insert_str(caret.min(t.len()), &ins);
-            st.set_edit_text(t.into());
-            st.set_edit_focus_serial(st.get_edit_focus_serial() + 1);
-            st.set_edit_caret((caret + ins.len()) as i32);
-            st.set_edit_caret_serial(st.get_edit_caret_serial() + 1);
-        } else {
-            self.begin_edit(EditMode::Edit, Some(format!("={}(", f)));
-        }
-        self.refresh();
+        self.insert_formula_text(&format!("{}(", f));
     }
 
     pub fn prompt(&mut self, purpose: &str, title: &str, label: &str, value: &str) {
@@ -1485,6 +1606,11 @@ impl App {
 
     /// Run an action that may need a "Save changes?" prompt first.
     pub fn request(&mut self, p: Pending) {
+        if self.saving() {
+            self.after_save = Some(p);
+            self.status = "Waiting for the save to finish…".into();
+            return;
+        }
         if self.wb.dirty && !matches!(p, Pending::Open(_)) || (self.wb.dirty && matches!(p, Pending::Open(_)) && self.has_content()) {
             let __ui = self.ui();
             let d = __ui.global::<Dlg>();
@@ -1509,7 +1635,7 @@ impl App {
                 let _ = slint::quit_event_loop();
             }
             Pending::Close => {
-                self.wb = Workbook::new();
+                self.wb = self.new_workbook();
                 self.undo.clear();
                 self.redo.clear();
                 self.clip = None;
@@ -1565,13 +1691,40 @@ impl App {
         let needs_dialog = as_new || self.wb.path.is_none() || matches!(self.wb.path.as_ref().map(|p| tabula::io::ext(p)), Some(e) if e == "xlsm");
         if !needs_dialog {
             let p = self.wb.path.clone().unwrap();
+            // say what would go before it goes, not after
+            if self.lossy_ok.as_ref() != Some(&p) {
+                let mut gone = self.wb.lost.clone();
+                gone.extend(tabula::io::losses(&self.wb, &tabula::io::ext(&p)));
+                if !gone.is_empty() {
+                    let ui = self.ui();
+                    let d = ui.global::<Dlg>();
+                    d.set_msg_title("Keep everything?".into());
+                    d.set_msg_text(
+                        format!(
+                            "Saving over {} will lose:\n{}\n\n{}",
+                            p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                            gone.iter().map(|g| format!("•  {}", g)).collect::<Vec<_>>().join("\n"),
+                            if self.wb.lost.is_empty() { "Use Save As to make an .xlsx file, which keeps all of this." } else { "Use Save As to make a new file and leave this one as it is." }
+                        )
+                        .into(),
+                    );
+                    d.set_msg_buttons(4);
+                    self.set_dialog("message");
+                    return false;
+                }
+            }
             return self.save_to(&p);
         }
         let base = self.wb.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Book1".into());
-        if !super::filedlg::native_dialogs_available() {
-            self.fd_open(true, &format!("{}.xlsx", base));
-            return false;
-        }
+        // (the desktop's own dialog has nowhere for a password, so it's a button in this one)
+        let ext = self.wb.path.as_ref().map(|p| tabula::io::ext(p)).filter(|e| matches!(e.as_str(), "ods" | "xls")).unwrap_or_else(|| "xlsx".into());
+        self.fd_open(true, &format!("{}.{}", base, ext));
+        false
+    }
+
+    /// The desktop's Save As dialog; what's chosen there, if anything.
+    pub fn system_save_dialog(&mut self, name: &str) -> Option<std::path::PathBuf> {
+        let base = std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Book1".into());
         let dlg = rfd::FileDialog::new()
             .set_title("Save As")
             .set_file_name(format!("{}.xlsx", base))
@@ -1579,15 +1732,11 @@ impl App {
             .add_filter("OpenDocument Spreadsheet (*.ods)", &["ods"])
             .add_filter("Excel 97-2003 Workbook (*.xls)", &["xls"])
             .add_filter("CSV (Comma delimited) (*.csv)", &["csv"]);
-        match dlg.save_file() {
-            Some(mut p) => {
-                if p.extension().is_none() {
-                    p.set_extension("xlsx");
-                }
-                self.save_to(&p)
-            }
-            None => false,
+        let mut p = dlg.save_file()?;
+        if p.extension().is_none() {
+            p.set_extension("xlsx");
         }
+        Some(p)
     }
 
     /// Starts saving; returns true if the save has started (it finishes in the background).
@@ -1599,10 +1748,6 @@ impl App {
         let f = f.to_string();
         self.style_cmd(move |s| s.font_name = f.clone());
         self.refresh();
-    }
-
-    pub fn color_hex(&self, c: u32) -> slint::Color {
-        rgb(c)
     }
 }
 

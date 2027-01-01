@@ -89,6 +89,7 @@ impl App {
 
     /// Pointer moving over the grid without a button pressed.
     pub fn grid_hover(&mut self, x: f32, y: f32) {
+        self.link_hover(x, y);
         let hit = match (self.layout.row_at(y), self.layout.col_at(x)) {
             (Some(r), Some(c)) => {
                 let sh = self.wb.sheet();
@@ -105,6 +106,9 @@ impl App {
     }
 
     pub fn note_begin(&mut self) {
+        if !self.may(tabula::protect::Allow::Objects) {
+            return;
+        }
         if self.edit.is_some() {
             self.commit_edit(0, 0, false);
         }

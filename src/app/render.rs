@@ -1,7 +1,7 @@
 //! Viewport layout and conversion of the visible part of the sheet into UI models.
 
 use super::{App, Drag, Layout, rgb};
-use crate::{CellVM, HeaderVM, LineVM, OutlineVM, PaneVM, RectVM, RefBoxVM, State};
+use crate::{BorderVM, CellVM, HeaderVM, LineVM, OutlineVM, PaneVM, RectVM, RefBoxVM, State};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tabula::address::{MAX_COLS, MAX_ROWS, Range, col_to_letters};
 use tabula::value::Value;
@@ -98,6 +98,46 @@ fn rv(show: bool, x: f32, y: f32, w: f32, h: f32) -> RectVM {
     RectVM { show: show && w > 0.0 && h > 0.0, x, y, w, h }
 }
 
+/// Excel's dash patterns as small images to repeat along a border, by border number.
+pub fn dash_images(vertical: bool) -> ModelRc<slint::Image> {
+    // pixels on and off in turn
+    let pattern = |style: i32| -> (&'static [u32], u32) {
+        match style {
+            4 => (&[3, 1], 1),                  // dashed
+            5 => (&[2, 2], 1),                  // dotted
+            7 => (&[1, 1], 1),                  // hair
+            8 => (&[9, 3], 2),                  // medium dashed
+            9 => (&[9, 3, 3, 3], 1),            // dash dot
+            10 => (&[9, 3, 3, 3], 2),           // medium dash dot
+            11 => (&[9, 3, 3, 3, 3, 3], 1),     // dash dot dot
+            12 => (&[9, 3, 3, 3, 3, 3], 2),     // medium dash dot dot
+            13 => (&[11, 1, 5, 1], 2),          // slanted dash dot
+            _ => (&[1], 1),
+        }
+    };
+    let imgs: Vec<slint::Image> = (0..14)
+        .map(|st| {
+            let (p, t) = pattern(st);
+            let len: u32 = p.iter().sum();
+            let (w, h) = if vertical { (t, len) } else { (len, t) };
+            let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+            let mut on = vec![];
+            for (i, n) in p.iter().enumerate() {
+                on.extend(std::iter::repeat_n(i % 2 == 0, *n as usize));
+            }
+            for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                let (along, across) = if vertical { (y, x) } else { (x, y) };
+                // the slanted dashes' second line is a pixel behind the first
+                let k = if st == 13 && across == 1 { (along + 1) % len } else { along };
+                *px = if on[k as usize] { slint::Rgba8Pixel { r: 0, g: 0, b: 0, a: 255 } } else { slint::Rgba8Pixel { r: 0, g: 0, b: 0, a: 0 } };
+            }
+            slint::Image::from_rgba8(buf)
+        })
+        .collect();
+    ModelRc::new(VecModel::from(imgs))
+}
+
 impl App {
     fn size_of(&self, cols: bool, i: u32) -> f32 {
         let sh = self.wb.sheet();
@@ -186,25 +226,86 @@ impl App {
         }
     }
 
-    /// Local span [a, b] (inclusive indices) on one axis of a pane; None if it doesn't touch the pane.
+    /// Total size of rows or columns a..b, stopping once it passes `limit`.
+    fn run_size(&self, cols: bool, a: u32, b: u32, limit: f32) -> f32 {
+        let mut x = 0.0;
+        for k in a..b {
+            x += self.size_of(cols, k);
+            if x > limit {
+                break;
+            }
+        }
+        x
+    }
+
+    /// The furthest an axis can scroll: the last row or column sits at the edge of the view.
+    /// Returns None while the view is still full of rows or columns (the usual case).
+    fn scroll_end(&self, cols: bool) -> Option<(u32, f32)> {
+        let sh = self.wb.sheet();
+        let (freeze, start, off, view, max) = if cols {
+            (sh.freeze_cols.min(MAX_COLS), sh.left_col.max(sh.freeze_cols), sh.off_x, self.view_w, MAX_COLS)
+        } else {
+            (sh.freeze_rows.min(MAX_ROWS), sh.top_row.max(sh.freeze_rows), sh.off_y, self.view_h, MAX_ROWS)
+        };
+        let room = view - self.run_size(cols, 0, freeze, view);
+        if room <= 0.0 || self.run_size(cols, start, max, room + off) >= room + off {
+            return None;
+        }
+        // walk back from the end until the view is full
+        let mut acc = 0.0;
+        let mut i = max;
+        while i > freeze && acc < room {
+            i -= 1;
+            acc += self.size_of(cols, i);
+        }
+        Some((i, (acc - room).max(0.0)))
+    }
+
+    /// Keeps the view from scrolling past the last row or column. Called before every redraw, so
+    /// it also covers zooming out and enlarging the window at the end of the sheet.
+    fn clamp_scroll(&mut self) {
+        if let Some((i, off)) = self.scroll_end(true) {
+            let sh = self.wb.sheet_mut();
+            sh.left_col = i;
+            sh.off_x = off;
+        }
+        if let Some((i, off)) = self.scroll_end(false) {
+            let sh = self.wb.sheet_mut();
+            sh.top_row = i;
+            sh.off_y = off;
+        }
+    }
+
+    /// Local span [a, b] (inclusive indices) on one axis of a pane; None if it doesn't touch the
+    /// pane. A range crossing the frozen line keeps its whole size in both panes, each of which
+    /// clips it to its own part: a merged cell's text is then drawn once across the two, and a
+    /// selection has no edge along the frozen line.
     fn lspan(&self, cols: bool, scroll: bool, a: u32, b: u32, limit: f32) -> Option<(f32, f32)> {
         let sh = self.wb.sheet();
         let freeze = if cols { sh.freeze_cols } else { sh.freeze_rows };
         let max = if cols { MAX_COLS } else { MAX_ROWS };
-        let (a, b) = if scroll {
+        let (x1, x2) = if scroll {
             if b < freeze {
                 return None;
             }
-            (a.max(freeze), b)
+            let x1 = if a >= freeze { self.lpos(cols, true, a, limit) } else { self.lpos(cols, true, freeze, limit) - self.run_size(cols, a, freeze, limit) };
+            (x1, self.end_pos(cols, b, limit).unwrap_or_else(|| self.lpos(cols, true, (b + 1).min(max), limit)))
         } else {
             if a >= freeze {
                 return None;
             }
-            (a, b.min(freeze - 1))
+            let x2 = if b < freeze { self.lpos(cols, false, b + 1, limit) } else { self.lpos(cols, false, freeze, limit) + self.run_size(cols, freeze, (b + 1).min(max), limit) };
+            (self.lpos(cols, false, a, limit), x2)
         };
-        let x1 = self.lpos(cols, scroll, a, limit);
-        let x2 = if b + 1 >= max { limit + 10.0 } else { self.lpos(cols, scroll, b + 1, limit) };
         Some((x1.max(-limit - 10.0), x2.min(limit + 10.0)))
+    }
+
+    /// For a range reaching the last row or column while the view is nowhere near it: a position
+    /// beyond the view, without adding up everything in between.
+    fn end_pos(&self, cols: bool, b: u32, limit: f32) -> Option<f32> {
+        let sh = self.wb.sheet();
+        let (start, max) = if cols { (sh.left_col, MAX_COLS) } else { (sh.top_row, MAX_ROWS) };
+        (b + 1 >= max && max - start.min(max) > 5_000).then_some(limit + 10.0)
     }
 
     pub fn pane_rect(&self, g: &PaneGeom, r: Range) -> RectVM {
@@ -231,8 +332,8 @@ impl App {
     pub fn range_rect(&self, _l: &Layout, r: Range) -> (f32, f32, f32, f32) {
         let x1 = self.gpos(true, r.c1);
         let y1 = self.gpos(false, r.r1);
-        let x2 = if r.c2 + 1 >= MAX_COLS { self.view_w + 4.0 } else { self.gpos(true, r.c2 + 1) };
-        let y2 = if r.r2 + 1 >= MAX_ROWS { self.view_h + 4.0 } else { self.gpos(false, r.r2 + 1) };
+        let x2 = if self.end_pos(true, r.c2, 0.0).is_some() { self.view_w + 4.0 } else { self.gpos(true, (r.c2 + 1).min(MAX_COLS)) };
+        let y2 = if self.end_pos(false, r.r2, 0.0).is_some() { self.view_h + 4.0 } else { self.gpos(false, (r.r2 + 1).min(MAX_ROWS)) };
         (x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0))
     }
 
@@ -247,6 +348,43 @@ impl App {
         ]
     }
 
+    /// Columns to the left of those a scrolling pane shows, nearest last, in its coordinates.
+    fn columns_before(&self, g: &PaneGeom, cols: &[(u32, f32, f32)]) -> Vec<(u32, f32, f32)> {
+        let Some(first) = cols.first().filter(|_| g.col_scroll) else { return vec![] };
+        let (mut x, mut c, mut out) = (first.1, first.0, vec![]);
+        // (as far as any text could reasonably reach)
+        while c > 0 && x > -2500.0 && out.len() < 60 {
+            c -= 1;
+            let w = self.size_of(true, c);
+            if w > 0.0 {
+                x -= w;
+                out.push((c, x, w));
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// Columns to the right of the frozen ones, or of the last one in sight.
+    fn columns_after(&self, g: &PaneGeom, cols: &[(u32, f32, f32)]) -> Vec<(u32, f32, f32)> {
+        let Some(last) = cols.last() else { return vec![] };
+        // (scrolled away, they aren't beside the frozen ones)
+        let start = last.0 + 1;
+        if !g.col_scroll && self.wb.sheet().left_col > self.wb.sheet().freeze_cols {
+            return vec![];
+        }
+        let (mut x, mut c, mut out) = (last.1 + last.2, start, vec![]);
+        while c < MAX_COLS && x < last.1 + last.2 + 1200.0 && out.len() < 30 {
+            let w = self.size_of(true, c);
+            if w > 0.0 {
+                out.push((c, x, w));
+                x += w;
+            }
+            c += 1;
+        }
+        out
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_cells(
         &self,
@@ -254,18 +392,32 @@ impl App {
         cols: &[(u32, f32, f32)],
         g: &PaneGeom,
         cf: &std::collections::HashMap<(u32, u32), tabula::condfmt::CfResult>,
-        af: &Option<AutoFilter>,
+        looks: &tabula::tables::Looks,
     ) -> Vec<CellVM> {
         let si = self.wb.active;
         let sh = self.wb.sheet();
+        let has_pivots = !sh.pivots.is_empty();
         let z = sh.zoom;
         let mut out: Vec<CellVM> = Vec::with_capacity(256);
         let mut rendered_merges: Vec<Range> = Vec::new();
+        // columns beside this pane, out of its sight: text in them can run on into it, across the
+        // line where panes are frozen or from under the edge
+        let (own, left) = (cols.len(), self.columns_before(g, cols));
+        let shown = left.len()..left.len() + own;
+        let cols: Vec<(u32, f32, f32)> = left.into_iter().chain(cols.iter().copied()).chain(self.columns_after(g, cols)).collect();
         for (r, y, h) in rows {
             let r = *r;
+            let wide = |i: usize| !sh.is_blank_at(r, cols[i].0) || sh.merge_at(r, cols[i].0).is_some();
+            // only the nearest one with something in it can reach
+            let from_left = if own > 0 && !wide(shown.start) { (0..shown.start).rev().find(|i| wide(*i)) } else { None };
+            let from_right = if own > 0 && !wide(shown.end - 1) { (shown.end..cols.len()).find(|i| wide(*i)) } else { None };
             let row_has_style = sh.row_styles.contains_key(&r);
             for (ci, (c, x, w)) in cols.iter().enumerate() {
                 let c = *c;
+                let away = !shown.contains(&ci);
+                if away && (Some(ci) != from_left && Some(ci) != from_right || sh.merge_at(r, c).is_some()) {
+                    continue;
+                }
                 let mut x = *x;
                 let mut y = *y;
                 let mut w = *w;
@@ -286,23 +438,39 @@ impl App {
                     cc = m.c1;
                 }
                 let cell = sh.get(rr, cc);
+                // offered by Flash Fill
+                let offer = self.flash_at(rr, cc);
                 let spill = sh.is_spill_target(rr, cc);
                 let cfr = cf.get(&(rr, cc));
-                let filter_btn = af.as_ref().map(|a| a.range.r1 == rr && cc >= a.range.c1 && cc <= a.range.c2).unwrap_or(false);
-                if cell.is_none() && !spill && cfr.is_none() && !row_has_style && !sh.col_styles.contains_key(&cc) && !filter_btn {
+                let af = sh.filter_button(rr, cc);
+                let arrow = if has_pivots { self.pivot_arrow(rr, cc) } else { None };
+                let filter_btn = af.is_some() || arrow.is_some();
+                let in_table = looks.covers(rr, cc);
+                if cell.is_none() && offer.is_none() && !spill && cfr.is_none() && !row_has_style && !sh.col_styles.contains_key(&cc) && !filter_btn && !in_table {
                     continue;
                 }
                 let sid = sh.style_id(rr, cc);
-                let style = self.wb.style(sid);
+                let style = looks.style(rr, cc, self.wb.style(sid));
+                let style = &*style;
                 let value = sh.value(rr, cc);
-                if value.is_empty() && sid == 0 && cfr.is_none() && !filter_btn {
+                if value.is_empty() && offer.is_none() && sid == 0 && cfr.is_none() && !filter_btn && !in_table {
                     continue;
                 }
-                let mut f = if self.show_formulas && cell.and_then(|c| c.formula.as_ref()).is_some() {
+                let mut f = if self.show_formulas && cell.and_then(|c| c.formula.as_ref()).is_some() && !(sh.protected() && style.hidden) {
                     tabula::numfmt::Formatted { text: format!("={}", cell.unwrap().formula.as_ref().unwrap()), ..Default::default() }
                 } else {
-                    self.wb.display(si, rr, cc)
+                    match cfr.and_then(|c| c.num_fmt.as_ref()) {
+                        Some(n) => tabula::numfmt::format_value(&value, n),
+                        None => self.wb.display(si, rr, cc),
+                    }
                 };
+                if cfr.map(|c| c.hide_value).unwrap_or(false) {
+                    f.text.clear();
+                    f.fill_at = None;
+                }
+                if let Some(t) = offer {
+                    f.text = t.to_string();
+                }
                 let size_px = style.font_size as f32 / 10.0 * 96.0 / 72.0 * z;
                 let bold = style.bold || cfr.map(|c| c.bold).unwrap_or(false);
                 let is_num = matches!(value, Value::Number(_));
@@ -329,17 +497,27 @@ impl App {
                     text = text[..pos].to_string();
                 }
                 let avail = w - 3.0 - style.indent as f32 * 9.0 * z;
-                if is_num && !style.wrap && f.fill_at.is_none() && text_width(&format!("{}{}", text, text2), size_px, bold) > avail + 1.0 && !self.show_formulas {
+                let general = style.num_fmt.eq_ignore_ascii_case("general");
+                let num_width = |t: &str| measure(t, &style.font_name, size_px, bold, style.italic);
+                if is_num && !style.wrap && style.rotation == 0 && f.fill_at.is_none() && !self.show_formulas && {
+                    // (measured only when it's near: most numbers fit easily)
+                    let all = format!("{}{}", text, text2);
+                    text_width(&all, size_px, bold) * 1.3 > avail && num_width(&all) > avail + if general { 0.0 } else { 2.0 }
+                } {
                     // General format shrinks precision first
-                    if style.num_fmt.eq_ignore_ascii_case("general") {
+                    if general {
                         if let Value::Number(n) = value {
                             let mut dec = 10i32;
                             let mut t = text.clone();
-                            while dec >= 0 && text_width(&t, size_px, bold) > avail {
+                            while dec >= 0 && num_width(&t) > avail {
                                 t = trim_float(n, dec as usize);
                                 dec -= 1;
                             }
-                            if text_width(&t, size_px, bold) > avail {
+                            // then a large (or tiny) one goes to powers of ten, as in Excel
+                            if num_width(&t) > avail && n != 0.0 {
+                                t = (0..=5).rev().map(|k| powers(n, k)).find(|s| num_width(s) <= avail).unwrap_or(t);
+                            }
+                            if num_width(&t) > avail {
                                 t = "#".repeat(((avail / (0.48 * size_px)).floor() as usize).max(1));
                             }
                             text = t;
@@ -352,7 +530,7 @@ impl App {
                 // overflow of text into empty neighbours
                 let mut tx = 0.0;
                 let mut tw = w;
-                if !style.wrap && !is_num && sh.merge_at(rr, cc).is_none() && !text.is_empty() {
+                if !style.wrap && !is_num && style.rotation == 0 && sh.merge_at(rr, cc).is_none() && !text.is_empty() {
                     let need = text_width(&text, size_px, bold) + 8.0;
                     if need > w {
                         if align == 0 || align == 1 {
@@ -380,6 +558,23 @@ impl App {
                         }
                     }
                 }
+                // centred across the blank cells after it that are set to that too
+                if style.h_align == HAlign::CenterAcross && !style.wrap && !is_num && style.rotation == 0 && !text.is_empty() {
+                    let mut wide = w;
+                    for (nc, _, nw) in &cols[ci + 1..] {
+                        if !sh.is_blank_at(rr, *nc) || self.wb.style(sh.style_id(rr, *nc)).h_align != HAlign::CenterAcross {
+                            break;
+                        }
+                        wide += nw;
+                    }
+                    if wide > w {
+                        (tx, tw) = (0.0, wide);
+                    }
+                }
+                // from out of sight, only what runs on into view
+                if away && !(tx < 0.0 || tw > w) {
+                    continue;
+                }
                 // indent
                 let ind = style.indent as f32 * 9.0 * z;
                 if ind > 0.0 {
@@ -395,20 +590,62 @@ impl App {
                 // explicitly) shows light, and text on a fill contrasts with it
                 let sc = self.sheet_colours;
                 let font_color = match cfr.and_then(|c| c.font_color).or(f.color).or(style.font_color) {
-                    Some(c) if !(sc.dark && c == 0) => c,
+                    Some(c) if !sc.dark || (c != 0 && fill.is_some()) => c,
+                    // dark blue headings and the like would be lost on a dark sheet
+                    Some(c) if c != 0 => super::settings::lift(c),
                     _ => match fill {
                         Some(fl) if sc.dark => super::settings::contrast_text(fl),
                         _ => sc.text,
                     },
                 };
-                let b = |bd: &Border| (bd.style.width() * if bd.style == BorderStyle::None { 0.0 } else { 1.0 }, rgb(if sc.dark && bd.color == 0 { 0xC8C8CC } else { bd.color }));
-                let (bl, blc) = b(&style.left);
-                let (br, brc) = b(&style.right);
-                let (bt, btc) = b(&style.top);
-                let (bb, bbc) = b(&style.bottom);
-                let filter_active = filter_btn && af.as_ref().map(|a| a.filters.contains_key(&cc)).unwrap_or(false);
+                let font_color = if offer.is_some() { if sc.dark { 0x9A9AA6 } else { 0x808080 } } else { font_color };
+                let filter_active = af.is_some_and(|a| a.filters.contains_key(&cc)) || arrow.is_some_and(|a| a.1);
                 let uw = text_width(&text, size_px, bold).min(tw - 6.0).max(0.0);
+                // turned text: its box, centred where the turned box has to go
+                let turned = if style.rotation == 0 || text.is_empty() {
+                    (0.0, 0.0, 0.0, 0.0, 0.0)
+                } else {
+                    let line = size_px * 1.22;
+                    if style.rotation == 270 {
+                        text = text.chars().map(|c| c.to_string()).collect::<Vec<_>>().join("\n");
+                    }
+                    let n = text.split('\n').count() as f32;
+                    let ang = if style.rotation == 270 { 0.0 } else { -(style.rotation as f32) };
+                    let long = text.split('\n').map(|l| measure(l, &style.font_name, size_px, bold, style.italic)).fold(0.0, f32::max) + 4.0;
+                    let (mut rw, mut rh) = (long, n * line);
+                    if style.wrap && ang.abs() == 90.0 && rw > h - 4.0 && h > 20.0 {
+                        rw = h - 4.0;
+                        rh = text.split('\n').map(|l| wrap_line_count(l, &style.font_name, size_px, bold, style.italic, rw) as f32).sum::<f32>() * line;
+                    }
+                    let (sin, cos) = (ang.to_radians().sin().abs(), ang.to_radians().cos().abs());
+                    let (bw, bh) = (rw * cos + rh * sin, rw * sin + rh * cos);
+                    let cx = match style.h_align {
+                        HAlign::Center | HAlign::CenterAcross => w / 2.0,
+                        HAlign::Right => w - 3.0 - bw / 2.0,
+                        HAlign::General if is_num => w - 3.0 - bw / 2.0,
+                        _ => 3.0 + bw / 2.0,
+                    };
+                    let cy = match valign {
+                        0 => 1.0 + bh / 2.0,
+                        1 => h / 2.0,
+                        _ => h - 2.0 - bh / 2.0,
+                    };
+                    // (a stacked text isn't turned, but still drawn by the turned text element)
+                    (if ang == 0.0 { 360.0 } else { ang }, cx - rw / 2.0, cy - rh / 2.0, rw, rh)
+                };
+                // the button that expands or collapses a PivotTable's group
+                let expand = if has_pivots { self.pivot_toggle(rr, cc).filter(|(i, _)| self.wb.sheet().pivots[*i].buttons).map_or(0, |(_, t)| if t.collapsed { 2 } else { 1 }) } else { 0 };
+                let expand_at = tx + 1.0 * z;
+                let room = if has_pivots && align == 0 { self.pivot_button_room(rr, cc) * z } else { 0.0 };
+                if room > 0.0 {
+                    tx += room;
+                    tw = (tw - room).max(0.0);
+                }
+                let icon = cfr.and_then(|c| c.icon).filter(|_| !away);
+                let bar = cfr.and_then(|c| c.bar.as_ref()).filter(|_| !away);
                 out.push(CellVM {
+                    expand,
+                    expand_at,
                     x,
                     y,
                     w,
@@ -421,29 +658,36 @@ impl App {
                     valign,
                     color: rgb(font_color),
                     bg: rgb(fill.unwrap_or(sc.bg)),
-                    has_bg: fill.is_some(),
+                    has_bg: fill.is_some() && !away,
                     bold,
                     italic: style.italic || cfr.map(|c| c.italic).unwrap_or(false),
-                    underline: match style.underline {
+                    underline: match cfr.map(|c| c.underline).filter(|u| *u != Underline::None).unwrap_or(style.underline) {
                         Underline::None => 0,
                         Underline::Single | Underline::SingleAccounting => 1,
                         _ => 2,
                     },
-                    strike: style.strike,
+                    strike: style.strike || cfr.map(|c| c.strike).unwrap_or(false),
                     size: size_px,
                     family: font_family(&style.font_name).into(),
                     wrap: style.wrap,
-                    bl,
-                    br,
-                    bt,
-                    bb,
-                    blc,
-                    brc,
-                    btc,
-                    bbc,
-                    bar: cfr.and_then(|c| c.bar.map(|b| b.0)).unwrap_or(0.0),
-                    bar_color: rgb(cfr.and_then(|c| c.bar.map(|b| b.1)).unwrap_or(0x638EC6)),
-                    filter_btn,
+                    icon: icon.map(|i| i.under.as_str()).unwrap_or_default().into(),
+                    icon_color: rgb(icon.map_or(0, |i| i.under_color)),
+                    icon2: icon.map(|i| i.over.as_str()).unwrap_or_default().into(),
+                    icon2_color: rgb(icon.map_or(0, |i| i.over_color)),
+                    rot: turned.0,
+                    rx: turned.1,
+                    ry: turned.2,
+                    rw: turned.3,
+                    rh: turned.4,
+                    bar: bar.map_or(0.0, |b| b.to - b.from),
+                    bar_x: bar.map_or(0.0, |b| b.from),
+                    bar_color: rgb(bar.map_or(0, |b| b.color)),
+                    bar_solid: bar.is_some_and(|b| !b.gradient),
+                    bar_left: bar.is_some_and(|b| b.left),
+                    bar_border: bar.and_then(|b| b.border).map_or(slint::Color::from_argb_u8(0, 0, 0, 0), rgb),
+                    axis: bar.and_then(|b| b.axis).map_or(-1.0, |a| a.0),
+                    axis_color: rgb(bar.and_then(|b| b.axis).map_or(0, |a| if sc.dark && a.1 == 0 { 0xB0B0B0 } else { a.1 })),
+                    filter_btn: filter_btn && !away,
                     filter_active,
                     uw,
                     row: rr as i32,
@@ -451,14 +695,122 @@ impl App {
                 });
             }
         }
+        // text that runs on over its neighbours goes on top of them: they may have a fill
+        out.sort_by_key(|c| c.tx < 0.0 || c.tx + c.tw > c.w + 0.5);
+        out
+    }
+
+    /// The borders of a pane's cells. Two cells share the edge between them, so it's drawn once,
+    /// in the heavier of their two borders, where Excel draws it: a thin line on the gridline
+    /// itself, a medium one on it and the pixel before, a thick or double one across all three.
+    fn build_borders(&self, rows: &[(u32, f32, f32)], cols: &[(u32, f32, f32)], cf: &std::collections::HashMap<(u32, u32), tabula::condfmt::CfResult>, looks: &tabula::tables::Looks) -> Vec<BorderVM> {
+        let sh = self.wb.sheet();
+        let (Some(last_r), Some(last_c)) = (rows.last(), cols.last()) else { return vec![] };
+        // the row and column after the last ones (skipping hidden ones), whose borders may share
+        // the last edge
+        let after = |i: u32, max: u32, hidden: &dyn Fn(u32) -> bool| (i + 1..max.min(i + 2000)).find(|k| !hidden(*k));
+        let rs: Vec<u32> = rows.iter().map(|r| r.0).chain(after(last_r.0, MAX_ROWS, &|k| sh.row_height(k) <= 0.0)).collect();
+        let cs: Vec<u32> = cols.iter().map(|c| c.0).chain(after(last_c.0, MAX_COLS, &|k| sh.col_width(k) <= 0.0)).collect();
+        // each cell's borders (left, right, top, bottom) and the merged cell it's in
+        let none = [Border::default(); 4];
+        let mut any = false;
+        let mut info: Vec<([Border; 4], Option<Range>)> = Vec::with_capacity(rs.len() * cs.len());
+        for r in &rs {
+            for c in &cs {
+                let mut b = none;
+                let sid = sh.style_id(*r, *c);
+                if sid != 0 || looks.covers(*r, *c) {
+                    let st = looks.style(*r, *c, self.wb.style(sid));
+                    b = [st.left, st.right, st.top, st.bottom];
+                }
+                if let Some(x) = cf.get(&(*r, *c)) {
+                    for (a, n) in b.iter_mut().zip(x.borders) {
+                        if n.style != BorderStyle::None {
+                            *a = n;
+                        }
+                    }
+                }
+                let has = b != none;
+                any |= has;
+                info.push((b, None));
+            }
+        }
+        if !any {
+            return vec![];
+        }
+        if !sh.merges.is_empty() {
+            for (i, r) in rs.iter().enumerate() {
+                for (j, c) in cs.iter().enumerate() {
+                    info[i * cs.len() + j].1 = sh.merge_at(*r, *c);
+                }
+            }
+        }
+        let at = |i: usize, j: usize| info.get(i * cs.len() + j).filter(|_| j < cs.len());
+        let edge = |a: Option<&([Border; 4], Option<Range>)>, b: Option<&([Border; 4], Option<Range>)>, first: usize, second: usize| -> Border {
+            if let (Some(a), Some(b)) = (a, b) {
+                if a.1.is_some() && a.1 == b.1 {
+                    return Border::default(); // inside a merged cell
+                }
+            }
+            let (x, y) = (a.map(|a| a.0[first]).unwrap_or_default(), b.map(|b| b.0[second]).unwrap_or_default());
+            if y.style.weight() > x.style.weight() { y } else { x }
+        };
+        let dark = self.sheet_colours.dark;
+        let mut out: Vec<BorderVM> = vec![];
+        // one line along `pos` for each run of cells with the same border
+        let mut run = |vertical: bool, pos: f32, edges: &mut dyn Iterator<Item = (Border, f32, f32)>| {
+            let mut push = |b: Border, from: f32, to: f32| {
+                let t = b.style.width();
+                let lead = if t > 1.0 { 2.0 } else { 1.0 };
+                let tail = if t > 2.0 { 1.0 } else { 0.0 };
+                let p = (pos - if t > 1.0 { 2.0 } else { 1.0 }).max(0.0);
+                let (a, z) = ((from - lead).max(0.0), to + tail);
+                let color = rgb(if dark && b.color == 0 { 0xC8C8CC } else { b.color });
+                let style = super::dialogs::border_idx(&b);
+                out.push(if vertical { BorderVM { x: p, y: a, w: t, h: z - a, style, vertical, color } } else { BorderVM { x: a, y: p, w: z - a, h: t, style, vertical, color } });
+            };
+            let mut cur: Option<(Border, f32, f32)> = None;
+            for (b, from, to) in edges {
+                match &mut cur {
+                    Some(c) if c.0 == b && (c.2 - from).abs() < 0.6 => c.2 = to,
+                    _ => {
+                        if let Some(c) = cur.take().filter(|c| c.0.style != BorderStyle::None) {
+                            push(c.0, c.1, c.2);
+                        }
+                        cur = Some((b, from, to));
+                    }
+                }
+            }
+            if let Some(c) = cur.filter(|c| c.0.style != BorderStyle::None) {
+                push(c.0, c.1, c.2);
+            }
+        };
+        const LEFT: usize = 0;
+        const RIGHT: usize = 1;
+        const TOP: usize = 2;
+        const BOTTOM: usize = 3;
+        if rs[0] == 0 {
+            run(false, 0.0, &mut cols.iter().enumerate().map(|(j, c)| (edge(None, at(0, j), BOTTOM, TOP), c.1, c.1 + c.2)));
+        }
+        for (i, r) in rows.iter().enumerate() {
+            run(false, (r.1 + r.2).round(), &mut cols.iter().enumerate().map(|(j, c)| (edge(at(i, j), at(i + 1, j), BOTTOM, TOP), c.1.round(), (c.1 + c.2).round())));
+        }
+        if cs[0] == 0 {
+            run(true, 0.0, &mut rows.iter().enumerate().map(|(i, r)| (edge(None, at(i, 0), RIGHT, LEFT), r.1, r.1 + r.2)));
+        }
+        for (j, c) in cols.iter().enumerate() {
+            run(true, (c.1 + c.2).round(), &mut rows.iter().enumerate().map(|(i, r)| (edge(at(i, j), at(i, j + 1), RIGHT, LEFT), r.1.round(), (r.1 + r.2).round())));
+        }
         out
     }
 
     pub fn render_grid(&mut self) {
+        self.clamp_scroll();
         self.update_formula_highlight();
         self.compute_ref_boxes();
         let l = self.compute_layout();
         self.render_validation_hints(&l);
+        self.render_error_help(&l);
         let ui = self.ui();
         let st = ui.global::<State>();
         let si = self.wb.active;
@@ -469,7 +821,7 @@ impl App {
         let geoms = self.panes(&ca, &ra);
 
         // headers (frozen part + scrolling part)
-        let filter_rng = sh.autofilter.as_ref().filter(|a| !a.filters.is_empty()).map(|a| a.range);
+        let filter_rng: Vec<Range> = sh.filters().filter(|a| !a.filters.is_empty()).map(|a| a.range).collect();
         let areas = self.sel_areas();
         let colh = |v: &[(u32, f32, f32)]| -> Vec<HeaderVM> {
             v.iter().map(|(c, x, w)| HeaderVM { pos: *x, size: *w, label: col_to_letters(*c).into(), selected: areas.iter().any(|a| *c >= a.c1 && *c <= a.c2), index: *c as i32, filtered: false }).collect()
@@ -482,7 +834,7 @@ impl App {
                     label: (r + 1).to_string().into(),
                     selected: areas.iter().any(|a| *r >= a.r1 && *r <= a.r2),
                     index: *r as i32,
-                    filtered: filter_rng.map(|f| *r > f.r1 && *r <= f.r2).unwrap_or(false),
+                    filtered: filter_rng.iter().any(|f| *r > f.r1 && *r <= f.r2),
                 })
                 .collect()
         };
@@ -505,7 +857,7 @@ impl App {
             _ => Range::cell(0, 0),
         };
         let cf = tabula::condfmt::evaluate(&self.wb, si, vis);
-        let af = sh.autofilter.clone();
+        let looks = tabula::tables::Looks::new(&self.wb, si);
 
         let (cr, cc) = sh.cursor;
         let act = sh.merge_at(cr, cc).unwrap_or(Range::cell(cr, cc));
@@ -516,12 +868,16 @@ impl App {
         let full = sel.is_full_cols() || sel.is_full_rows();
         let mut sel_box: Option<(f32, f32, f32, f32)> = None;
         let mut handle_at: Option<(f32, f32)> = None;
+        let focus = self.focus_shows();
+        st.set_focus_on(self.settings.focus_cell);
+        st.set_focus_tint(self.focus_tint());
         for (i, g) in geoms.iter().enumerate() {
             let rows: &[(u32, f32, f32)] = if g.row_scroll { &ra.scroll } else { &ra.frozen };
             let cols: &[(u32, f32, f32)] = if g.col_scroll { &ca.scroll } else { &ca.frozen };
             let show = g.w > 0.0 && g.h > 0.0;
-            let cells = if show { self.build_cells(rows, cols, g, &cf, &af) } else { vec![] };
+            let cells = if show { self.build_cells(rows, cols, g, &cf, &looks) } else { vec![] };
             sync(&self.models.cells[i], cells);
+            sync(&self.models.borders[i], if show { self.build_borders(rows, cols, &cf, &looks) } else { vec![] });
             let cw = cols.last().map(|c| c.1 + c.2).unwrap_or(0.0);
             let chh = rows.last().map(|r| r.1 + r.2).unwrap_or(0.0);
             sync(&self.models.vl[i], cols.iter().map(|(_, x, w)| LineVM { pos: x + w - 1.0, len: chh, thick: false }).collect());
@@ -582,7 +938,27 @@ impl App {
                     });
                 }
             }
+            // Focus Cell: along the row and the column, leaving out the cell itself
+            let bands: Vec<RectVM> = if show && focus {
+                let mut v = vec![];
+                if act.c1 > 0 {
+                    v.push(Range::new(act.r1, 0, act.r2, act.c1 - 1));
+                }
+                if act.c2 + 1 < MAX_COLS {
+                    v.push(Range::new(act.r1, act.c2 + 1, act.r2, MAX_COLS - 1));
+                }
+                if act.r1 > 0 {
+                    v.push(Range::new(0, act.c1, act.r1 - 1, act.c2));
+                }
+                if act.r2 + 1 < MAX_ROWS {
+                    v.push(Range::new(act.r2 + 1, act.c1, MAX_ROWS - 1, act.c2));
+                }
+                v.into_iter().map(|a| self.pane_rect(g, a)).filter(|r| r.show).collect()
+            } else {
+                vec![]
+            };
             let pvm = PaneVM {
+                bands: ModelRc::new(VecModel::from(bands)),
                 show,
                 x: g.x,
                 y: g.y,
@@ -602,6 +978,7 @@ impl App {
                 refs: ModelRc::new(VecModel::from(refs)),
                 vlines: ModelRc::from(self.models.vl[i].clone()),
                 hlines: ModelRc::from(self.models.hl[i].clone()),
+                borders: ModelRc::from(self.models.borders[i].clone()),
             };
             match i {
                 0 => st.set_pane0(pvm),
@@ -614,6 +991,7 @@ impl App {
         self.handle_at = handle_at;
         st.set_freeze_show_x(sh.freeze_cols > 0);
         st.set_freeze_show_y(sh.freeze_rows > 0);
+        st.set_drag_tip(self.drag_tip().into());
         st.set_drag_kind(match self.drag {
             Drag::Move { .. } => 2,
             Drag::Fill { .. } => 3,
@@ -641,6 +1019,7 @@ impl App {
         self.layout = l;
         self.render_page_breaks();
         self.render_charts();
+        self.render_slicers();
         self.render_notes();
     }
 
@@ -655,8 +1034,8 @@ impl App {
         let vis_cols = ca.scroll.iter().filter(|c| c.1 + c.2 <= self.view_w - ca.fsize + ca.off).count().max(1) as f32;
         let top = sh.top_row.max(sh.freeze_rows) as f32 + if sh.row_height(ra.start) > 0.0 { ra.off / (sh.row_height(ra.start) * sh.zoom) } else { 0.0 };
         let left = sh.left_col.max(sh.freeze_cols) as f32 + if sh.col_width(ca.start) > 0.0 { ca.off / (sh.col_width(ca.start) * sh.zoom) } else { 0.0 };
-        let rows_extent = (SCROLL_ROWS_MIN.max(ur + 20)) as f32;
-        let cols_extent = (SCROLL_COLS_MIN.max(uc + 5)) as f32;
+        let rows_extent = SCROLL_ROWS_MIN.max(ur + 20).min(MAX_ROWS) as f32;
+        let cols_extent = SCROLL_COLS_MIN.max(uc + 5).min(MAX_COLS) as f32;
         st.set_vs_page(vis_rows);
         st.set_vs_value(top);
         st.set_vs_max((rows_extent - vis_rows).max(top).max(1.0));
@@ -667,6 +1046,13 @@ impl App {
 
     /// Cheap update used while scrolling within the current top row/left column.
     pub fn refresh_offsets(&mut self) {
+        let was = (self.wb.sheet().top_row, self.wb.sheet().left_col);
+        self.clamp_scroll();
+        if was != (self.wb.sheet().top_row, self.wb.sheet().left_col) {
+            // stopping at the end of the sheet brought other rows or columns into view
+            self.refresh();
+            return;
+        }
         let ca = self.axis(true);
         let ra = self.axis(false);
         let geoms = self.panes(&ca, &ra);
@@ -700,6 +1086,7 @@ impl App {
         self.render_grid_boxes_only();
         self.render_page_breaks();
         self.render_charts();
+        self.render_slicers();
         self.render_notes();
     }
 
@@ -807,11 +1194,17 @@ pub fn sync<T: Clone + PartialEq + 'static>(m: &std::rc::Rc<VecModel<T>>, v: Vec
     }
 }
 
+/// 441234567890 as 4.41E+11, with so many decimals.
+fn powers(n: f64, dec: usize) -> String {
+    let s = format!("{:.*e}", dec, n);
+    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+    let m = if m.contains('.') { m.trim_end_matches('0').trim_end_matches('.') } else { m };
+    let e: i32 = e.parse().unwrap_or(0);
+    format!("{}E{}{:02}", m, if e < 0 { '-' } else { '+' }, e.abs())
+}
+
 fn trim_float(n: f64, dec: usize) -> String {
     let s = format!("{:.*}", dec, n);
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
 
-fn set_model<T: Clone + 'static>(st: &State, v: Vec<T>, f: impl Fn(&State, ModelRc<T>)) {
-    f(st, ModelRc::new(VecModel::from(v)));
-}

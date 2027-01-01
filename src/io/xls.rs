@@ -1,19 +1,41 @@
-//! Legacy Excel 97-2003 (.xls, BIFF8): read via calamine; write natively (OLE2 compound file).
-//! Formulas are written as their calculated values (BIFF8 has no XLOOKUP/IFS etc.).
+//! Legacy Excel 97-2003 (.xls, BIFF8): values and formulas read via calamine, formatting by
+//! `xls_read`; written natively (OLE2 compound file). Formulas the old format can't hold (those
+//! with XLOOKUP, IFERROR and the like) are written as their calculated values.
 
-use crate::value::{Value, XlError};
+use super::xls_formula::{Encoder, error_code};
+use crate::value::Value;
 use crate::workbook::*;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
 pub fn read(path: &Path) -> Result<Workbook, String> {
-    super::ods::read_calamine(path, false)
+    let mut wb = super::ods::read_calamine(path, without_charts(path))?;
+    if super::xls_read::formatting(path, &mut wb).is_none() {
+        // Excel 5.0/95 and earlier
+        wb.lost.push("formatting (the file is from before Excel 97)".into());
+    }
+    Ok(wb)
 }
 
-struct Buf(Vec<u8>);
+/// The file with its charts' records put aside, if it has any, so that the reader of values doesn't
+/// take the figures in them for cells.
+fn without_charts(path: &Path) -> Option<Vec<u8>> {
+    let mut c = cfb::CompoundFile::open(std::io::Cursor::new(std::fs::read(path).ok()?)).ok()?;
+    let name = ["/Workbook", "/Book"].into_iter().find(|n| c.is_stream(n))?;
+    let mut s = vec![];
+    std::io::Read::read_to_end(&mut c.open_stream(name).ok()?, &mut s).ok()?;
+    if !super::xls_charts::hide(&mut s) {
+        return None;
+    }
+    c.open_stream(name).ok()?.write_all(&s).ok()?;
+    c.flush().ok()?;
+    Some(c.into_inner().into_inner())
+}
+
+pub(super) struct Buf(pub(super) Vec<u8>);
 impl Buf {
-    fn rec(&mut self, id: u16, data: &[u8]) {
+    pub(super) fn rec(&mut self, id: u16, data: &[u8]) {
         let mut d = data;
         let mut first = true;
         loop {
@@ -30,11 +52,58 @@ impl Buf {
     }
 }
 
-fn u16b(v: u16) -> [u8; 2] {
+/// Every different text once, numbered, in records that go on where the last one filled up.
+#[derive(Default)]
+struct Texts {
+    index: HashMap<String, u32>,
+    list: Vec<Vec<u16>>,
+    uses: u32,
+}
+
+impl Texts {
+    fn add(&mut self, t: &str) -> u32 {
+        self.uses += 1;
+        if let Some(i) = self.index.get(t) {
+            return *i;
+        }
+        let i = self.list.len() as u32;
+        self.index.insert(t.to_string(), i);
+        self.list.push(t.encode_utf16().take(32767).collect());
+        i
+    }
+
+    fn write(&self, out: &mut Buf) {
+        const FULL: usize = 8224;
+        let mut parts: Vec<Vec<u8>> = vec![[self.uses.to_le_bytes(), (self.list.len() as u32).to_le_bytes()].concat()];
+        for t in &self.list {
+            let wide = t.iter().any(|c| *c > 255);
+            let size = if wide { 2 } else { 1 };
+            if parts.last().unwrap().len() + 3 + size > FULL {
+                parts.push(vec![]);
+            }
+            let p = parts.last_mut().unwrap();
+            p.extend((t.len() as u16).to_le_bytes());
+            p.push(wide as u8);
+            for c in t {
+                if parts.last().unwrap().len() + size > FULL {
+                    // text that goes on in the next record says again how it's kept
+                    parts.push(vec![wide as u8]);
+                }
+                let p = parts.last_mut().unwrap();
+                if wide { p.extend(c.to_le_bytes()) } else { p.push(*c as u8) }
+            }
+        }
+        for (i, p) in parts.iter().enumerate() {
+            out.rec(if i == 0 { 0x00FC } else { 0x003C }, p);
+        }
+    }
+}
+
+pub(super) fn u16b(v: u16) -> [u8; 2] {
     v.to_le_bytes()
 }
 
-fn xl_string16(s: &str, max: usize) -> Vec<u8> {
+pub(super) fn xl_string16(s: &str, max: usize) -> Vec<u8> {
     let u: Vec<u16> = s.encode_utf16().take(max).collect();
     let mut v = Vec::with_capacity(3 + u.len() * 2);
     v.extend_from_slice(&(u.len() as u16).to_le_bytes());
@@ -54,7 +123,7 @@ fn xl_string8(s: &str) -> Vec<u8> {
     v
 }
 
-fn bof(dt: u16) -> Vec<u8> {
+pub(super) fn bof(dt: u16) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&u16b(0x0600));
     v.extend_from_slice(&u16b(dt));
@@ -65,11 +134,11 @@ fn bof(dt: u16) -> Vec<u8> {
     v
 }
 
-struct Palette {
+pub(super) struct Palette {
     colors: Vec<u32>,
 }
 impl Palette {
-    fn idx(&mut self, rgb: u32) -> u16 {
+    pub(super) fn idx(&mut self, rgb: u32) -> u16 {
         if let Some(p) = self.colors.iter().position(|c| *c == rgb) {
             return 8 + p as u16;
         }
@@ -96,21 +165,27 @@ fn border_code(b: &Border) -> u32 {
         BorderStyle::Thick => 5,
         BorderStyle::Double => 6,
         BorderStyle::Hair => 7,
+        BorderStyle::MediumDashed => 8,
+        BorderStyle::DashDot => 9,
+        BorderStyle::MediumDashDot => 10,
+        BorderStyle::DashDotDot => 11,
+        BorderStyle::MediumDashDotDot => 12,
+        BorderStyle::SlantDashDot => 13,
     }
 }
 
 pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
-    let mut warnings = Vec::new();
-    let mut pal = Palette { colors: vec![0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF] };
+    let mut pal = Palette { colors: vec![0x000000, 0xFFFFFF] };
     // fonts and formats
-    let mut font_keys: Vec<(String, u16, bool, bool, Underline, bool, u8, Option<u32>)> = Vec::new();
+    let mut font_keys: Vec<super::xls_charts::FontKey> = Vec::new();
     let mut fmt_codes: Vec<String> = Vec::new();
     let mut xf_for_style: HashMap<u32, u16> = HashMap::new();
     let mut xfs: Vec<Vec<u8>> = Vec::new();
-    let mut used: Vec<u32> = wb.sheets.iter().flat_map(|s| s.cells.values().map(|c| c.style)).collect();
+    let mut used: Vec<u32> = wb.sheets.iter().flat_map(|s| s.cells.values().map(|c| c.style).chain(s.col_styles.values().copied()).chain(s.row_styles.values().copied())).collect();
     used.push(0);
     used.sort();
     used.dedup();
+    // (style 0 comes first: it's the standard format, number 15)
     for sid in used {
         let st = wb.style(sid);
         let fk = (st.font_name.clone(), st.font_size, st.bold, st.italic, st.underline, st.strike, st.script, st.font_color);
@@ -125,6 +200,9 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         let ifnt = (fi + 5 + 1) as u16;
         let ifmt: u16 = if st.num_fmt.eq_ignore_ascii_case("general") {
             0
+        } else if st.num_fmt == super::xlsx::short_date() && !st.fixed_date {
+            // follows the region of whoever opens it
+            14
         } else {
             match fmt_codes.iter().position(|f| *f == st.num_fmt) {
                 Some(i) => 164 + i as u16,
@@ -154,7 +232,7 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             VAlign::Bottom => 2,
         };
         x.push(alc | ((st.wrap as u8) << 3) | (valc << 4));
-        let trot = if st.rotation >= 0 { st.rotation.min(90) as u8 } else { (90 + (-st.rotation).min(90)) as u8 };
+        let trot = if st.rotation == 270 { 255 } else if st.rotation >= 0 { st.rotation.min(90) as u8 } else { (90 + (-st.rotation).min(90)) as u8 };
         x.push(trot);
         x.push(st.indent.min(15) | ((st.shrink as u8) << 4));
         x.push(0xFC);
@@ -168,13 +246,39 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         let fore = st.fill.map(|c| pal.idx(c)).unwrap_or(64);
         let back: u16 = 65;
         x.extend_from_slice(&u16b(fore | (back << 7)));
-        xf_for_style.insert(sid, 16 + xfs.len() as u16);
+        xf_for_style.insert(sid, 15 + xfs.len() as u16);
         xfs.push(x);
     }
+
+    // conditional formats, as they may need colours too
+    let sheet_no = |n: &str| wb.sheet_index(n).and_then(|i| u16::try_from(i).ok());
+    let rules: Vec<Vec<u8>> = wb.sheets.iter().map(|sh| cond_formats(sh, &mut pal)).collect();
+    for c in wb.sheets.iter().filter_map(|s| s.tab_color) {
+        pal.idx(c);
+    }
+    // charts, which add their own fonts, formats and colours
+    let default_font = font_keys[0].0.clone();
+    let mut format = |code: &str| -> u16 {
+        if code.eq_ignore_ascii_case("general") {
+            return 0;
+        }
+        164 + fmt_codes.iter().position(|f| f == code).unwrap_or_else(|| {
+            fmt_codes.push(code.to_string());
+            fmt_codes.len() - 1
+        }) as u16
+    };
+    let mut look = super::xls_charts::Shared { colours: &mut pal, fonts: &mut font_keys, format: &mut format };
+    let alone: Vec<bool> = wb.sheets.iter().map(|s| super::xls_charts::is_chart_sheet(wb, s)).collect();
+    let charts: Vec<Vec<Vec<u8>>> = wb.sheets.iter().zip(&alone).map(|(s, own)| super::xls_charts::kept(wb, s).map(|c| super::xls_charts::stream(wb, c, &mut look, &default_font, Some(s).filter(|_| *own))).collect()).collect();
+    let mut texts = Texts::default();
 
     // ---- globals ----
     let mut g = Buf(Vec::new());
     g.rec(0x0809, &bof(0x0005));
+    let cipher = wb.password.as_ref().map(|p| crate::crypt::XlsLock::new(p));
+    if let Some(l) = &cipher {
+        g.rec(0x002F, &l.record); // FILEPASS
+    }
     g.rec(0x00E1, &[0xB0, 0x04]); // INTERFACEHDR (codepage 1200)
     g.rec(0x00C1, &[0, 0]); // MMS
     g.rec(0x00E2, &[]); // INTERFACEEND
@@ -184,9 +288,10 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
     g.rec(0x0042, &u16b(1200)); // CODEPAGE
     g.rec(0x0161, &u16b(0)); // DSF
     g.rec(0x013D, &(0..wb.sheets.len() as u16).flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>()); // TABID
-    g.rec(0x0019, &u16b(0)); // WINDOWPROTECT
-    g.rec(0x0012, &u16b(0)); // PROTECT
-    g.rec(0x0013, &u16b(0)); // PASSWORD
+    let lock = wb.protection.clone().unwrap_or_default();
+    g.rec(0x0019, &u16b(lock.windows as u16)); // WINDOWPROTECT
+    g.rec(0x0012, &u16b(lock.structure as u16)); // PROTECT
+    g.rec(0x0013, &u16b(lock.key.old.unwrap_or(0))); // PASSWORD
     g.rec(0x01AF, &u16b(0)); // PROT4REV
     g.rec(0x01BC, &u16b(0)); // PROT4REVPASS
     let mut w1 = Vec::new();
@@ -221,7 +326,8 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         f
     };
     for _ in 0..5 {
-        g.rec(0x0031, &font_rec(DEFAULT_FONT, 110, false, false, Underline::None, false, 0, 0x7FFF));
+        let k = &font_keys[0];
+        g.rec(0x0031, &font_rec(&k.0, k.1, k.2, k.3, k.4, k.5, k.6, k.7.map(|c| pal.idx(c)).unwrap_or(0x7FFF)));
     }
     for k in &font_keys {
         let icv = k.7.map(|c| pal.idx(c)).unwrap_or(0x7FFF);
@@ -232,16 +338,17 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         d.extend_from_slice(&xl_string16(code, 255));
         g.rec(0x041E, &d);
     }
-    // 16 style XFs (15 + default cell XF at index 15)
-    for i in 0..16 {
+    // 15 style XFs, then the cells' own, the standard one first
+    for i in 0..15 {
         let mut x = vec![0u8; 20];
-        x[0..2].copy_from_slice(&u16b(0));
-        if i < 15 {
+        x[4..6].copy_from_slice(&u16b(0xFFF5));
+        x[9] = if i == 0 { 0 } else { 0xF4 };
+        if i == 0 {
+            // the Normal style looks like the standard cell
+            x.copy_from_slice(&xfs[0]);
             x[4..6].copy_from_slice(&u16b(0xFFF5));
-            x[9] = if i == 0 { 0 } else { 0xF4 };
-        } else {
-            x[4..6].copy_from_slice(&u16b(0x0001));
-            x[9] = 0;
+            g.rec(0x00E0, &x);
+            continue;
         }
         x[6] = 0x20; // bottom aligned
         x[18..20].copy_from_slice(&u16b(64 | (65 << 7)));
@@ -261,27 +368,93 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
     g.rec(0x0160, &u16b(0)); // USESELFS
     // BOUNDSHEET placeholders
     let mut bs_pos = Vec::new();
-    for sh in &wb.sheets {
+    for (sh, chart) in wb.sheets.iter().zip(&alone) {
         bs_pos.push(g.0.len() + 4);
         let mut d = vec![0u8; 6];
         d[4] = if sh.hidden { 1 } else { 0 };
+        d[5] = if *chart { 2 } else { 0 };
         d.extend_from_slice(&xl_string8(&sh.name));
         g.rec(0x0085, &d);
     }
     g.rec(0x008C, &[0x2C, 0x01, 0x2C, 0x01]); // COUNTRY UK
-    g.rec(0x000A, &[]);
+    // references to other sheets, names, print areas
+    let n = wb.sheets.len() as u16;
+    g.rec(0x01AE, &[u16b(n), u16b(0x0401)].concat()); // SUPBOOK (this workbook)
+    let mut ext = u16b(n).to_vec();
+    for i in 0..n {
+        ext.extend([u16b(0), u16b(i), u16b(i)].concat());
+    }
+    g.rec(0x0017, &ext); // EXTERNSHEET
+    let name_table = super::xls_formula::name_table(wb);
+    for t in &name_table {
+        let d = &crate::names::list(wb, t.sheet)[t.at];
+        let u: Vec<u16> = d.name.encode_utf16().take(255).collect();
+        let mut r = [u16b(d.hidden as u16), [0, u.len() as u8], u16b(t.tokens.len() as u16), u16b(0), u16b(t.sheet.map_or(0, |i| i as u16 + 1)), [0; 2], [0; 2]].concat();
+        r.push(1);
+        r.extend(u.iter().flat_map(|c| c.to_le_bytes()));
+        r.extend(&t.tokens);
+        g.rec(0x0018, &r); // LBL
+    }
+    for (i, sh) in wb.sheets.iter().enumerate() {
+        if let Some(a) = sh.print_area {
+            let mut d = [u16b(0x20), [0, 1], u16b(11), u16b(0), u16b(i as u16 + 1), [0; 2], [0; 2], [0, 6]].concat();
+            d.push(0x3B);
+            for v in [i as u32, a.r1.min(65535), a.r2.min(65535), a.c1.min(255), a.c2.min(255)] {
+                d.extend(u16b(v as u16));
+            }
+            g.rec(0x0018, &d);
+        }
+        if let Some(a) = sh.autofilter.as_ref().map(|a| a.range).filter(|r| super::xls_filters::range_fits(*r)) {
+            let mut d = [u16b(0x21), [0, 1], u16b(11), u16b(0), u16b(i as u16 + 1), [0; 2], [0; 2], [0, 0x0D]].concat();
+            d.push(0x3B);
+            for v in [i as u32, a.r1, a.r2, a.c1, a.c2] {
+                d.extend(u16b(v as u16));
+            }
+            g.rec(0x0018, &d);
+        }
+        // rows and columns to repeat on every page
+        if let Some(t) = sh.names.iter().find(|d| d.name == "_xlnm.Print_Titles") {
+            let mut areas = vec![];
+            crate::formula::parser::rewrite_refs(&t.refers, |r| {
+                let g = r.range();
+                if !r.invalid && r.sheet.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&sh.name)) && (r.kind == crate::formula::parser::RefKind::Cols || g.r2 < 65536) && (r.kind == crate::formula::parser::RefKind::Rows || g.c2 < 256) {
+                    areas.push(g);
+                }
+                r.clone()
+            });
+            areas.truncate(2);
+            let mut t = vec![];
+            for a in &areas {
+                t.push(0x3B);
+                for v in [i as u32, a.r1.min(65535), a.r2.min(65535), a.c1.min(255), a.c2.min(255)] {
+                    t.extend(u16b(v as u16));
+                }
+            }
+            if areas.len() == 2 {
+                t.push(0x10);
+                t.splice(0..0, [vec![0x29], u16b(t.len() as u16).to_vec()].concat());
+            }
+            if !t.is_empty() {
+                let mut d = [u16b(0x20), [0, 1], u16b(t.len() as u16), u16b(0), u16b(i as u16 + 1), [0; 2], [0; 2], [0, 7]].concat();
+                d.extend(t);
+                g.rec(0x0018, &d);
+            }
+        }
+    }
 
     // ---- sheets ----
-    let mut out = g.0;
+    let mut out: Vec<u8> = Vec::new();
+    let mut sheet_at = vec![];
     for (si, sh) in wb.sheets.iter().enumerate() {
         let off = out.len() as u32;
-        out[bs_pos[si]..bs_pos[si] + 4].copy_from_slice(&off.to_le_bytes());
+        sheet_at.push(off);
+        if alone[si] {
+            out.extend(&charts[si][0]);
+            continue;
+        }
         let mut s = Buf(Vec::new());
         s.rec(0x0809, &bof(0x0010));
         let (rows, cols) = sh.used_extent();
-        if rows > 65536 || cols > 256 {
-            warnings.push(format!("'{}' exceeds the .xls limit of 65,536 rows x 256 columns; extra cells were dropped.", sh.name));
-        }
         let rows = rows.min(65536);
         let cols = cols.min(256);
         s.rec(0x000D, &u16b(1)); // CALCMODE auto
@@ -290,8 +463,8 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         s.rec(0x0011, &u16b(0)); // ITERATION
         s.rec(0x0010, &0.001f64.to_le_bytes()); // DELTA
         s.rec(0x005F, &u16b(1)); // SAVERECALC
-        s.rec(0x002A, &u16b(0)); // PRINTHEADERS
-        s.rec(0x002B, &u16b(0)); // PRINTGRIDLINES
+        s.rec(0x002A, &u16b(sh.page.headings as u16)); // PRINTHEADERS
+        s.rec(0x002B, &u16b(sh.page.gridlines as u16)); // PRINTGRIDLINES
         s.rec(0x0082, &u16b(1)); // GRIDSET
         let max_lvl_r = sh.row_outline.values().copied().max().unwrap_or(0);
         let max_lvl_c = sh.col_outline.values().copied().max().unwrap_or(0);
@@ -300,23 +473,27 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             guts.extend_from_slice(&v.to_le_bytes());
         }
         s.rec(0x0080, &guts); // GUTS
-        s.rec(0x0225, &[0, 0, 0x2C, 0x01]); // DEFAULTROWHEIGHT 15pt
-        s.rec(0x0081, &u16b(0x04C1)); // WSBOOL
+        let dh = sh.def_row_height.unwrap_or(DEFAULT_ROW_HEIGHT);
+        s.rec(0x0225, &[u16b(sh.def_row_height.is_some() as u16), u16b((dh * 15.0) as u16)].concat()); // DEFAULTROWHEIGHT
+        s.rec(0x0081, &u16b(0x04C1 | if sh.page.fit != FitMode::None { 0x100 } else { 0 })); // WSBOOL
+        page_setup(&mut s, &sh.page);
+        for (id, v) in crate::protect::sheet_to_xls(sh).0 {
+            s.rec(id, &u16b(v)); // PROTECT, SCENPROTECT, OBJECTPROTECT, PASSWORD
+        }
         s.rec(0x0055, &u16b(8)); // DEFCOLWIDTH
         // COLINFO
-        let mut colset: Vec<u32> = sh.col_widths.keys().chain(sh.hidden_cols.iter()).chain(sh.col_outline.keys()).copied().filter(|c| *c < 256).collect();
+        let mut colset: Vec<u32> = sh.col_widths.keys().chain(sh.hidden_cols.iter()).chain(sh.col_outline.keys()).chain(sh.col_styles.keys()).chain(sh.collapsed_cols.iter()).copied().filter(|c| *c < 256).collect();
         colset.sort();
         colset.dedup();
         for c in colset {
-            let w = sh.col_widths.get(&c).copied().unwrap_or(DEFAULT_COL_WIDTH);
-            let chars = ((w - 5.0) / 7.0).max(0.0);
+            let w = sh.col_widths.get(&c).or(sh.def_col_width.as_ref()).copied().unwrap_or(DEFAULT_COL_WIDTH);
             let mut d = Vec::new();
             d.extend_from_slice(&u16b(c as u16));
             d.extend_from_slice(&u16b(c as u16));
-            d.extend_from_slice(&u16b((chars * 256.0) as u16));
-            d.extend_from_slice(&u16b(15));
+            d.extend_from_slice(&u16b((w * 256.0 / 7.0).round().min(65280.0) as u16));
+            d.extend_from_slice(&u16b(sh.col_styles.get(&c).and_then(|s| xf_for_style.get(s)).copied().unwrap_or(15)));
             let lvl = *sh.col_outline.get(&c).unwrap_or(&0) as u16;
-            d.extend_from_slice(&u16b((sh.hidden_cols.contains(&c) as u16) | (lvl.min(7) << 8)));
+            d.extend_from_slice(&u16b((sh.hidden_cols.contains(&c) as u16) | (lvl.min(7) << 8) | ((sh.collapsed_cols.contains(&c) as u16) << 12)));
             d.extend_from_slice(&u16b(0));
             s.rec(0x007D, &d);
         }
@@ -327,9 +504,12 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         dim.extend_from_slice(&u16b(0));
         dim.extend_from_slice(&u16b(cols as u16));
         dim.extend_from_slice(&u16b(0));
+        for (id, d) in super::xls_filters::records(wb, si) {
+            s.rec(id, &d);
+        }
         s.rec(0x0200, &dim);
         // ROW records for custom rows
-        let mut rowset: Vec<u32> = sh.row_heights.keys().chain(sh.hidden_rows.iter()).chain(sh.filtered_rows.iter()).chain(sh.row_outline.keys()).copied().filter(|r| *r < 65536).collect();
+        let mut rowset: Vec<u32> = sh.row_heights.keys().chain(sh.hidden_rows.iter()).chain(sh.filtered_rows.iter()).chain(sh.row_outline.keys()).chain(sh.row_styles.keys()).chain(sh.collapsed_rows.iter()).copied().filter(|r| *r < 65536).collect();
         rowset.sort();
         rowset.dedup();
         for r in rowset {
@@ -338,54 +518,62 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             d.extend_from_slice(&u16b(r as u16));
             d.extend_from_slice(&u16b(0));
             d.extend_from_slice(&u16b(cols.max(1) as u16));
-            let twips = h.map(|px| (px * 15.0) as u16).unwrap_or(300 | 0x8000);
+            let twips = h.map(|px| (px * 15.0) as u16).unwrap_or((dh * 15.0) as u16 | 0x8000);
+            let xf = sh.row_styles.get(&r).and_then(|s| xf_for_style.get(s)).copied();
             d.extend_from_slice(&u16b(twips));
             d.extend_from_slice(&u16b(0));
             d.extend_from_slice(&u16b(0));
             let lvl = *sh.row_outline.get(&r).unwrap_or(&0) as u16;
             let hidden = sh.hidden_rows.contains(&r) || sh.filtered_rows.contains(&r);
-            let grbit = lvl.min(7) | ((hidden as u16) << 5) | ((h.is_some() as u16) << 6) | 0x0100;
+            let grbit = lvl.min(7) | ((hidden as u16) << 5) | ((h.is_some() as u16) << 6) | ((sh.collapsed_rows.contains(&r) as u16) << 4) | ((xf.is_some() as u16) << 7) | 0x0100;
             d.extend_from_slice(&u16b(grbit));
-            d.extend_from_slice(&u16b(15));
+            d.extend_from_slice(&u16b(xf.unwrap_or(15)));
             s.rec(0x0208, &d);
         }
-        let mut formula_count = 0;
+        let find_name = |raw: &str| super::xls_formula::name_number(wb, si, raw, |f| name_table.iter().position(|t| (t.sheet, t.at) == f));
+        let enc = Encoder { sheet: &sheet_no, base: None, name: &find_name };
         for ((r, c), cell) in sh.cells.iter() {
             if *r >= 65536 || *c >= 256 {
                 continue;
             }
-            if cell.formula.is_some() {
-                formula_count += 1;
+            let ixfe = *xf_for_style.get(&sh.style_id(*r, *c)).unwrap_or(&15);
+            let mut head = [u16b(*r as u16), u16b(*c as u16), u16b(ixfe)].concat();
+            if let Some(t) = crate::tables::plain_ast(wb, si, *r, *c, cell).and_then(|e| enc.encode(&e)) {
+                let mut string = None;
+                match &cell.value {
+                    Value::Number(n) => head.extend(n.to_le_bytes()),
+                    Value::Bool(b) => head.extend([1, 0, *b as u8, 0, 0, 0, 0xFF, 0xFF]),
+                    Value::Error(e) => head.extend([2, 0, error_code(e), 0, 0, 0, 0xFF, 0xFF]),
+                    Value::Text(t) if !t.is_empty() => {
+                        head.extend([0, 0, 0, 0, 0, 0, 0xFF, 0xFF]);
+                        string = Some(xl_string16(t, 4000));
+                    }
+                    _ => head.extend([3, 0, 0, 0, 0, 0, 0xFF, 0xFF]),
+                }
+                head.extend([0; 6]);
+                head.extend(u16b(t.len() as u16));
+                head.extend(t);
+                s.rec(0x0006, &head);
+                if let Some(t) = string {
+                    s.rec(0x0207, &t);
+                }
+                continue;
             }
-            let ixfe = *xf_for_style.get(&cell.style).unwrap_or(&15);
-            let mut head = Vec::new();
-            head.extend_from_slice(&u16b(*r as u16));
-            head.extend_from_slice(&u16b(*c as u16));
-            head.extend_from_slice(&u16b(ixfe));
             match &cell.value {
                 Value::Number(n) => {
                     head.extend_from_slice(&n.to_le_bytes());
                     s.rec(0x0203, &head);
                 }
                 Value::Text(t) => {
-                    head.extend_from_slice(&xl_string16(t, 4000));
-                    s.rec(0x0204, &head);
+                    head.extend(texts.add(t).to_le_bytes());
+                    s.rec(0x00FD, &head);
                 }
                 Value::Bool(b) => {
                     head.extend_from_slice(&[*b as u8, 0]);
                     s.rec(0x0205, &head);
                 }
                 Value::Error(e) => {
-                    let code = match e {
-                        XlError::Null => 0x00,
-                        XlError::Div0 => 0x07,
-                        XlError::Value => 0x0F,
-                        XlError::Ref => 0x17,
-                        XlError::Name => 0x1D,
-                        XlError::Num => 0x24,
-                        _ => 0x2A,
-                    };
-                    head.extend_from_slice(&[code, 1]);
+                    head.extend_from_slice(&[error_code(e), 1]);
                     s.rec(0x0205, &head);
                 }
                 Value::Empty => {
@@ -395,9 +583,26 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
                 }
             }
         }
-        if formula_count > 0 {
-            warnings.push(format!("'{}': {} formula(s) saved as values (the .xls format cannot store modern formulas). Save as .xlsx to keep formulas.", sh.name, formula_count));
+        // results that spill over cells of their own
+        for ((r, c), v) in &sh.spill {
+            if *r >= 65536 || *c >= 256 || sh.spill_src.contains_key(&(*r, *c)) || sh.get(*r, *c).is_some_and(|x| !x.value.is_empty()) {
+                continue;
+            }
+            let ixfe = *xf_for_style.get(&sh.style_id(*r, *c)).unwrap_or(&15);
+            let mut head = [u16b(*r as u16), u16b(*c as u16), u16b(ixfe)].concat();
+            match v {
+                Value::Number(n) => {
+                    head.extend(n.to_le_bytes());
+                    s.rec(0x0203, &head);
+                }
+                Value::Text(t) => {
+                    head.extend(texts.add(t).to_le_bytes());
+                    s.rec(0x00FD, &head);
+                }
+                _ => {}
+            }
         }
+        super::xls_notes::write(&mut s, wb, si, &charts[si]);
         // WINDOW2
         let frozen = sh.freeze_rows > 0 || sh.freeze_cols > 0;
         let mut grbit: u16 = 0x0002 | 0x0004 | 0x0010 | 0x0020 | 0x0080;
@@ -420,6 +625,10 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         w2.extend_from_slice(&u16b(0));
         w2.extend_from_slice(&0u32.to_le_bytes());
         s.rec(0x023E, &w2);
+        let z = (sh.zoom * 100.0).round() as u16;
+        if z != 100 {
+            s.rec(0x00A0, &[u16b(z), u16b(100)].concat()); // SCL
+        }
         if frozen {
             let mut pn = Vec::new();
             pn.extend_from_slice(&u16b(sh.freeze_cols.min(255) as u16));
@@ -435,6 +644,17 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             pn.push(0);
             s.rec(0x0041, &pn);
         }
+        let (cr, cc) = (sh.cursor.0.min(65535) as u16, sh.cursor.1.min(255) as u16);
+        let pane = match (frozen, sh.freeze_rows > 0, sh.freeze_cols > 0) {
+            (false, ..) => 3u8,
+            (_, true, true) => 0,
+            (_, true, false) => 2,
+            _ => 1,
+        };
+        s.rec(0x001D, &[vec![pane], u16b(cr).into(), u16b(cc).into(), u16b(0).into(), u16b(1).into(), u16b(cr).into(), u16b(cr).into(), vec![cc as u8, cc as u8]].concat()); // SELECTION
+        if let Some(w) = sh.def_col_width {
+            s.rec(0x0099, &u16b((w * 256.0 / 7.0).round() as u16)); // STANDARDWIDTH
+        }
         let merges: Vec<_> = sh.merges.iter().filter(|m| m.r2 < 65536 && m.c2 < 256).collect();
         for chunk in merges.chunks(1000) {
             let mut d = u16b(chunk.len() as u16).to_vec();
@@ -446,23 +666,44 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             }
             s.rec(0x00E5, &d);
         }
-        if !sh.cond_formats.is_empty() {
-            warnings.push(format!("Conditional formatting on '{}' is not saved in .xls by Tabula.", sh.name));
+        s.0.extend_from_slice(&rules[si]);
+        for (id, d) in sh.links.iter().filter_map(crate::weblinks::to_xls).flatten() {
+            s.rec(id, &d); // HLINK, HLINKTOOLTIP
         }
-        if !sh.validations.is_empty() {
-            warnings.push(format!("Data validation on '{}' is not saved in .xls by Tabula. Save as .xlsx to keep it.", sh.name));
+        let dv = super::rules::xls_records(wb, si, &name_table).0;
+        if !dv.is_empty() {
+            let mut d = vec![0u8; 10];
+            d.extend(u32::MAX.to_le_bytes());
+            d.extend((dv.len() as u32).to_le_bytes());
+            s.rec(0x01B2, &d); // DVAL
+            for d in &dv {
+                s.rec(0x01BE, d); // DV
+            }
         }
-        if !sh.comments.is_empty() {
-            warnings.push(format!("Notes on '{}' are not saved in .xls by Tabula. Save as .xlsx to keep them.", sh.name));
+        if let Some(c) = sh.tab_color {
+            let mut d = vec![0u8; 12];
+            d[0..2].copy_from_slice(&u16b(0x0862));
+            d.extend(20u32.to_le_bytes());
+            d.extend((pal.idx(c) as u32).to_le_bytes());
+            s.rec(0x0862, &d); // SHEETEXT
         }
-        if !sh.charts.is_empty() {
-            warnings.push(format!("Charts on '{}' are not saved in .xls by Tabula. Save as .xlsx to keep them.", sh.name));
-        }
-        if !sh.pivots.is_empty() {
-            warnings.push(format!("PivotTables on '{}' are saved as plain values in .xls.", sh.name));
+        if let Some(d) = crate::protect::sheet_to_xls(sh).1 {
+            s.rec(0x0867, &d); // FEATHEADR
         }
         s.rec(0x000A, &[]);
         out.extend_from_slice(&s.0);
+    }
+    super::xls_notes::write_group(&mut g, wb);
+    texts.write(&mut g);
+    g.rec(0x000A, &[]);
+    for (i, at) in sheet_at.iter().enumerate() {
+        let at = at + g.0.len() as u32;
+        g.0[bs_pos[i]..bs_pos[i] + 4].copy_from_slice(&at.to_le_bytes());
+    }
+    g.0.extend_from_slice(&out);
+    let mut out = g.0;
+    if let Some(l) = &cipher {
+        l.encrypt(&mut out);
     }
     if out.len() < 4096 {
         out.resize(4096, 0);
@@ -474,5 +715,162 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         st.write_all(&out).map_err(|e| e.to_string())?;
     }
     comp.flush().map_err(|e| e.to_string())?;
-    Ok(warnings)
+    Ok(super::losses(wb, "xls"))
+}
+
+/// Page breaks, footer, margins and paper.
+fn page_setup(s: &mut Buf, p: &PageSetup) {
+    for (id, b, last) in [(0x001B, &p.row_breaks, 255u16), (0x001A, &p.col_breaks, 65535)] {
+        if !b.is_empty() {
+            let mut d = u16b(b.len() as u16).to_vec();
+            for v in b.iter().take(1026) {
+                d.extend([u16b(*v as u16), u16b(0), u16b(last)].concat());
+            }
+            s.rec(id, &d);
+        }
+    }
+    s.rec(0x0014, &[]); // HEADER
+    if p.page_numbers { s.rec(0x0015, &xl_string16("&CPage &P", 255)) } else { s.rec(0x0015, &[]) } // FOOTER
+    s.rec(0x0083, &u16b(p.center_h as u16)); // HCENTER
+    s.rec(0x0084, &u16b(0)); // VCENTER
+    for (id, m) in [(0x0026, p.margins[2]), (0x0027, p.margins[3]), (0x0028, p.margins[0]), (0x0029, p.margins[1])] {
+        // (through its digits, so that 0.7 stays 0.7)
+        s.rec(id, &m.to_string().parse::<f64>().unwrap_or(0.7).to_le_bytes());
+    }
+    let (w, h) = match p.fit {
+        FitMode::AllColumns => (1, 0),
+        FitMode::AllRows => (0, 1),
+        _ => (1, 1),
+    };
+    let mut d: Vec<u8> = [p.paper.excel_code() as u16, p.scale as u16, 1, w, h, if p.landscape { 0 } else { 2 }, 600, 600].iter().flat_map(|v| v.to_le_bytes()).collect();
+    d.extend(0.3f64.to_le_bytes());
+    d.extend(0.3f64.to_le_bytes());
+    d.extend(u16b(1));
+    s.rec(0x00A1, &d); // SETUP
+}
+
+/// A rule as an .xls file holds it: its kind, comparison, and the tokens of its values.
+fn rule_tokens(cf: &CondFormat) -> Option<(u8, u8, Vec<u8>, Vec<u8>)> {
+    if cf.range.r2 > 65535 || cf.range.c2 > 255 || cf.format.num_fmt.is_some() {
+        return None;
+    }
+    let none = |_: &str| None;
+    let enc = Encoder { sheet: &none, base: Some((cf.range.r1, cf.range.c1)), name: &|_| None };
+    let tokens = |f: &str| crate::formula::parse(f).ok().and_then(|e| enc.encode(&e));
+    let value = |v: &str| match v.strip_prefix('=') {
+        Some(f) => tokens(f),
+        None if v.parse::<f64>().is_ok() => tokens(v),
+        None => tokens(&format!("\"{}\"", v.replace('"', "\"\""))),
+    };
+    let first = format!("{}{}", crate::address::col_to_letters(cf.range.c1), cf.range.r1 + 1);
+    let all = {
+        let (a, b) = (&cf.range, crate::address::col_to_letters);
+        format!("${}${}:${}${}", b(a.c1), a.r1 + 1, b(a.c2), a.r2 + 1)
+    };
+    // rules old files don't have become the formula that says the same
+    let formula = match &cf.rule {
+        CfRule::CellIs { op, v1, v2 } => {
+            let k = ["between", "not between", "=", "<>", ">", "<", ">=", "<="].iter().position(|o| o == op)? as u8 + 1;
+            return Some((1, k, value(v1)?, if k <= 2 { value(v2)? } else { vec![] }));
+        }
+        // (EDATE, which the usual formula has, can't be in an old file's rules)
+        CfRule::Date(p) if p == "lastMonth" || p == "nextMonth" => {
+            let by = if p == "lastMonth" { "-1" } else { "+1" };
+            format!("YEAR({0})*12+MONTH({0})=YEAR(TODAY())*12+MONTH(TODAY()){1}", first, by)
+        }
+        r => crate::condfmt::as_formula(r, &first, &all)?,
+    };
+    Some((2, 0, tokens(&formula)?, vec![]))
+}
+
+/// Which of a sheet's conditional formats can be kept: up to three on the same cells.
+pub fn kept_rules(sh: &Sheet) -> Vec<usize> {
+    let mut count: HashMap<(u32, u32, u32, u32), u32> = HashMap::new();
+    (0..sh.cond_formats.len())
+        .filter(|i| {
+            let r = sh.cond_formats[*i].range;
+            rule_tokens(&sh.cond_formats[*i]).is_some() && {
+                let n = count.entry((r.r1, r.c1, r.r2, r.c2)).or_default();
+                *n += 1;
+                *n <= 3
+            }
+        })
+        .collect()
+}
+
+fn cond_formats(sh: &Sheet, pal: &mut Palette) -> Vec<u8> {
+    let mut out = Buf(vec![]);
+    let mut blocks: Vec<(crate::address::Range, Vec<usize>)> = vec![];
+    for i in kept_rules(sh) {
+        let r = sh.cond_formats[i].range;
+        match blocks.iter_mut().find(|b| b.0 == r) {
+            Some(b) => b.1.push(i),
+            None => blocks.push((r, vec![i])),
+        }
+    }
+    for (n, (r, rules)) in blocks.iter().enumerate() {
+        let area = [u16b(r.r1 as u16), u16b(r.r2 as u16), u16b(r.c1 as u16), u16b(r.c2 as u16)].concat();
+        out.rec(0x01B0, &[u16b(rules.len() as u16).to_vec(), u16b((n as u16 + 1) << 1).to_vec(), area.clone(), u16b(1).to_vec(), area].concat());
+        for i in rules {
+            let cf = &sh.cond_formats[*i];
+            let Some((kind, op, a, b)) = rule_tokens(cf) else { continue };
+            let f = &cf.format;
+            // everything is left as it is, but for what the format changes
+            let mut flags: u32 = 0x003F_FFFF;
+            let mut body: Vec<u8> = vec![];
+            let edges = &f.borders;
+            if f.font_color.is_some() || f.bold || f.italic || f.strike || f.underline != Underline::None {
+                flags |= 1 << 26;
+                let mut d = vec![0u8; 118];
+                let mut put = |at: usize, v: u32| d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                put(64, u32::MAX);
+                put(68, (f.italic as u32) << 1 | (f.strike as u32) << 7);
+                put(72, if f.bold { 700 } else { 400 });
+                put(76, match f.underline { Underline::None => 0, Underline::Double | Underline::DoubleAccounting => 2, _ => 1 });
+                put(80, f.font_color.map(|c| pal.idx(c) as u32).unwrap_or(u32::MAX));
+                put(88, 0x18 | if f.bold || f.italic { 0 } else { 2 } | if f.strike { 0 } else { 0x80 });
+                put(92, 1);
+                put(96, (f.underline == Underline::None) as u32);
+                put(100, !(f.bold || f.italic) as u32);
+                d[116] = 1;
+                body.extend(d);
+            }
+            if edges.iter().any(|b| b.style != BorderStyle::None) {
+                flags |= 1 << 28;
+                let (mut x, mut y) = (0u32, 0u32);
+                for (k, b) in edges.iter().enumerate() {
+                    if b.style == BorderStyle::None {
+                        continue;
+                    }
+                    flags &= !(1 << (10 + k));
+                    let c = pal.idx(b.color) as u32;
+                    x |= border_code(b) << (4 * k);
+                    match k {
+                        0 => x |= c << 16,
+                        1 => x |= c << 23,
+                        2 => y |= c,
+                        _ => y |= c << 7,
+                    }
+                }
+                body.extend(x.to_le_bytes());
+                body.extend(y.to_le_bytes());
+            }
+            if let Some(c) = f.fill {
+                flags |= 1 << 29;
+                flags &= !(1 << 18 | 1 << 16);
+                body.extend(u16b(1 << 10));
+                body.extend(u16b(pal.idx(c) << 7 | 64));
+            }
+            let mut d = vec![kind, op];
+            d.extend(u16b(a.len() as u16));
+            d.extend(u16b(b.len() as u16));
+            d.extend(flags.to_le_bytes());
+            d.extend(u16b(0));
+            d.extend(body);
+            d.extend(a);
+            d.extend(b);
+            out.rec(0x01B1, &d);
+        }
+    }
+    out.0
 }

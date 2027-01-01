@@ -177,6 +177,8 @@ impl App {
                         3 => "Liberation Serif",
                         4 => "Liberation Mono",
                         5 => "DejaVu Sans",
+                        6 => "Inter",
+                        7 => "IBM Plex Sans",
                         _ => "Carlito",
                     };
                     let top = y - f.ascent(*size);

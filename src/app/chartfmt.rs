@@ -37,6 +37,9 @@ impl App {
 
     /// A click (or double-click) inside a chart at chart-local coordinates.
     pub fn chart_click(&mut self, i: i32, x: f32, y: f32, double: bool) {
+        if !self.wb.sheet().may(tabula::protect::Allow::Objects) {
+            return;
+        }
         if self.edit.is_some() {
             self.commit_edit(0, 0, false);
         }
@@ -48,6 +51,7 @@ impl App {
         // the Quick Format popup shows again when the mouse is let go without moving the chart
         self.quick_fmt = false;
         self.sel_chart = Some(i);
+        self.slicer_ui.sel = None;
         self.sel_chart_sheet = self.wb.active;
         let hit = self.chart_cache.get(i).and_then(|c| c.as_ref()).and_then(|c| c.drawing.hit(x, y));
         let (el, point) = hit.unwrap_or((Element::Area, None));
@@ -138,6 +142,8 @@ impl App {
                 f.set_s_line_auto(s.fmt.line.is_none());
                 f.set_s_width(size(s.fmt.width).into());
                 f.set_s_markers(s.fmt.markers.unwrap_or(ch.markers));
+                f.set_is_scatter(ch.kind == tabula::chart::ChartKind::Scatter);
+                f.set_s_joined(s.fmt.joined);
                 f.set_s_labels(s.fmt.labels.unwrap_or(ch.data_labels));
                 f.set_s_shown(!s.fmt.hidden);
                 let cats = data.get(i).map(|d| d.cats.clone()).unwrap_or_default();
@@ -401,6 +407,7 @@ impl App {
             }
             return;
         }
+        self.ref_boxes = self.track_boxes();
         let Some(ch) = self.sel_chart_ref().cloned() else { return };
         if !ch.pivot.is_empty() && ch.pivot_data.is_some() {
             return;

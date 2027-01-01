@@ -6,7 +6,8 @@ use crate::address::Range;
 use crate::value::{Value, XlError, compare_values};
 use crate::workbook::Workbook;
 use std::cell::{Cell as StdCell, RefCell};
-use std::collections::{HashMap, HashSet};
+// a quicker hash than the standard one: these tables hold an entry per formula
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +103,15 @@ pub struct Shared {
     masks: RwLock<HashMap<(RKey, String), Arc<OnceLock<Arc<Vec<bool>>>>>>,
     lookups: RwLock<HashMap<RKey, Arc<OnceLock<Arc<LookupIndex>>>>>,
     crits: RwLock<HashMap<RKey, Arc<OnceLock<Arc<CritIndex>>>>>,
+    /// Results of SUM, AVERAGE, COUNT and the like over one whole reference: thousands of
+    /// formulas such as =A2/SUM(A:A) then add the column up once, not once each.
+    aggs: RwLock<HashMap<(RKey, String), Arc<OnceLock<Arc<EV>>>>>,
+}
+
+/// True when reading a range is quicker as one pass over its rows (filtering out other
+/// columns) than as a lookup per row: tall ranges on sheets not much wider than the range.
+fn scan_whole(sheet: &crate::workbook::Sheet, t: &Range) -> bool {
+    t.rows() > 32 && sheet.cells.data_extent().1 <= t.cols() * 4 + 8
 }
 
 /// Get a cached item or build it once (other threads asking meanwhile wait for it).
@@ -157,6 +167,7 @@ impl Shared {
         self.masks.get_mut().unwrap().retain(|k, _| !hit(&k.0));
         self.lookups.get_mut().unwrap().retain(|k, _| !hit(k));
         self.crits.get_mut().unwrap().retain(|k, _| !hit(k));
+        self.aggs.get_mut().unwrap().retain(|k, _| !hit(&k.0));
         // don't let cached copies of the sheet grow without limit
         let cells: usize = self.ranges.get_mut().unwrap().values().filter_map(|c| c.get()).map(|a| a.data.len()).sum();
         if cells > 30_000_000 {
@@ -187,6 +198,8 @@ pub struct Ctx<'a, 'b> {
     pub sheet: usize,
     pub row: u32,
     pub col: u32,
+    /// LET's names and a LAMBDA's parameters, inside one.
+    pub vars: super::lambda::Vars,
 }
 
 impl<'a> Evaluator<'a> {
@@ -209,6 +222,9 @@ impl<'a> Evaluator<'a> {
         }
         // links to other workbooks keep the value last read from the source (Edit Links updates it)
         if cell.formula.as_deref().map(crate::links::has_external).unwrap_or(false) {
+            return cell.value.clone();
+        }
+        if self.wb.names_frozen && !cell.value.is_empty() && cell.ast.as_ref().is_some_and(|a| crate::names::is_frozen(self.wb, s, a)) {
             return cell.value.clone();
         }
         let Some(ast) = &cell.ast else {
@@ -237,12 +253,42 @@ impl<'a> Evaluator<'a> {
         v
     }
 
+    /// What a name gives for a cell, when that's one value.
+    pub fn eval_name(&self, s: usize, r: u32, c: u32, d: &crate::names::DefinedName) -> Option<Value> {
+        let e = d.at(r, c)?;
+        match (Ctx { ev: self, sheet: s, row: r, col: c, vars: None }).eval(&e) {
+            EV::V(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// What an expression gives for a cell, when that's one value.
+    pub fn eval_one(&self, s: usize, r: u32, c: u32, e: &Expr) -> Option<Value> {
+        let cx = Ctx { ev: self, sheet: s, row: r, col: c, vars: None };
+        match cx.eval(e) {
+            EV::V(v) => Some(v),
+            EV::R(s, g) => Some(self.cell_value(s, g.r1, g.c1)),
+            _ => None,
+        }
+    }
+
+    /// The cells an expression gives, if it gives cells rather than values.
+    pub fn eval_cells(&self, s: usize, e: &Expr) -> Option<(usize, Range)> {
+        match (Ctx { ev: self, sheet: s, row: 0, col: 0, vars: None }).eval(e) {
+            EV::R(s, r) => Some((s, r)),
+            _ => None,
+        }
+    }
+
     /// Calculate a formula cell now, whatever is stored, returning its value and any array
     /// it produced (for spilling).
     pub fn eval_fresh(&self, s: usize, r: u32, c: u32) -> (Value, Option<Arc<Arr>>) {
         let key = (s, r, c);
         let Some(cell) = self.wb.sheets[s].get(r, c) else { return (Value::Empty, None) };
         if cell.formula.as_deref().map(crate::links::has_external).unwrap_or(false) {
+            return (cell.value.clone(), None);
+        }
+        if self.wb.names_frozen && !cell.value.is_empty() && cell.ast.as_ref().is_some_and(|a| crate::names::is_frozen(self.wb, s, a)) {
             return (cell.value.clone(), None);
         }
         let Some(ast) = cell.ast.clone() else {
@@ -256,7 +302,7 @@ impl<'a> Evaluator<'a> {
     fn compute(&self, key: Key, ast: Arc<Expr>) -> Value {
         let (s, r, c) = key;
         self.visiting.borrow_mut().insert(key);
-        let ctx = Ctx { ev: self, sheet: s, row: r, col: c };
+        let ctx = Ctx { ev: self, sheet: s, row: r, col: c, vars: None };
         let res = ctx.eval(&ast);
         let v = match res {
             EV::V(v) => v,
@@ -325,7 +371,29 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Expr::Bool(b) => EV::V(Value::Bool(*b)),
             Expr::Err(e) => EV::err(*e),
             Expr::Missing => EV::V(Value::Empty),
-            Expr::Name(_) => EV::err(XlError::Name),
+            Expr::Name(n) if self.vars.is_some() && self.var(n).is_some() => match self.var(n) {
+                Some(super::lambda::Val::V(v)) => v.clone(),
+                // a function that isn't called has no value
+                _ => EV::err(XlError::Calc),
+            },
+            Expr::Name(n) => match crate::names::lookup(self.wb(), self.sheet, n) {
+                Some(d) => {
+                    thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+                    let Some(e) = d.at(self.row, self.col).filter(|_| DEPTH.get() < 30) else { return EV::err(XlError::Name) };
+                    DEPTH.set(DEPTH.get() + 1);
+                    let v = self.eval(&e);
+                    DEPTH.set(DEPTH.get() - 1);
+                    v
+                }
+                None => match crate::tables::resolve_name(self.wb(), n) {
+                    Some((s, r)) => EV::R(s, r),
+                    None => EV::err(XlError::Name),
+                },
+            },
+            Expr::Table(t) => match crate::tables::resolve(self.wb(), t, (self.sheet, self.row, self.col)) {
+                Ok((s, r)) => EV::R(s, r),
+                Err(e) => EV::err(e),
+            },
             Expr::Ref(r) => {
                 if r.invalid {
                     return EV::err(XlError::Ref);
@@ -369,7 +437,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 let op = *op;
                 self.map2(ea, eb, |x, y| binop(op, x, y))
             }
-            Expr::Func(name, args) => super::functions::call(name, args, self),
+            Expr::Func(name, args) => match if self.vars.is_some() { self.own_fun(name).filter(|_| self.var(name).is_some()) } else { None } {
+                Some(f) => self.call_fun(&f, args),
+                None => super::functions::call(name, args, self),
+            },
+            Expr::Call(f, args) => match self.as_fun(f) {
+                Some(f) => self.call_fun(&f, args),
+                None => EV::err(XlError::Ref),
+            },
+            Expr::Given(a) => EV::A(a.clone()),
         }
     }
 
@@ -422,9 +498,21 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let cols = t.cols() as usize;
         let mut data = vec![Value::Empty; rows * cols];
         let sheet = &self.wb().sheets[s];
-        for rr in t.r1..=t.r2 {
-            for ((_, cc), _) in sheet.row_cells(rr, t.c1, t.c2) {
-                data[(rr - t.r1) as usize * cols + (*cc - t.c1) as usize] = self.ev.cell_value(s, rr, *cc);
+        let mut put = |rr: u32, cc: u32, cell: &crate::workbook::Cell| {
+            let i = (rr - t.r1) as usize * cols + (cc - t.c1) as usize;
+            data[i] = if cell.formula.is_none() && !cell.value.is_empty() { cell.value.clone() } else { self.ev.cell_value(s, rr, cc) };
+        };
+        if scan_whole(sheet, &t) {
+            for (&(rr, cc), cell) in sheet.cells.range((t.r1, t.c1)..=(t.r2, t.c2)) {
+                if cc >= t.c1 && cc <= t.c2 {
+                    put(rr, cc, cell);
+                }
+            }
+        } else {
+            for rr in t.r1..=t.r2 {
+                for ((_, cc), cell) in sheet.row_cells(rr, t.c1, t.c2) {
+                    put(rr, *cc, cell);
+                }
             }
         }
         for ((rr, cc), v) in sheet.spill.iter() {
@@ -445,6 +533,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
     }
 
+    /// The result of an aggregate function over one reference, worked out once per recalculation
+    /// step and shared by every formula asking for the same function over the same cells.
+    pub fn cached_agg(&self, name: &str, ev: &EV, build: impl FnOnce() -> EV) -> EV {
+        match self.shared_key(ev) {
+            Some(key) => (*once(&self.ev.shared.aggs, &(key, name.to_string()), build)).clone(),
+            None => build(),
+        }
+    }
+
     /// Exact-match index of a one-row or one-column reference (built once, then shared).
     pub fn lookup_index(&self, ev: &EV) -> Option<Arc<LookupIndex>> {
         let key = self.shared_key(ev)?;
@@ -453,7 +550,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let ix = once(&self.ev.shared.lookups, &key, || {
             let a = self.to_arr(ev);
-            let mut map: HashMap<LKey, (u32, u32)> = HashMap::with_capacity(a.data.len());
+            let mut map: HashMap<LKey, (u32, u32)> = HashMap::with_capacity_and_hasher(a.data.len(), Default::default());
             for (i, v) in a.data.iter().enumerate() {
                 if let Some(k) = lookup_key(v) {
                     map.entry(k).and_modify(|e| e.1 = i as u32).or_insert((i as u32, i as u32));
@@ -469,7 +566,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     pub fn crit_index(&self, s: usize, rg: Range, arr: &Arr) -> Arc<CritIndex> {
         let key = (s, rg.r1, rg.c1, rg.r2, rg.c2);
         let build = || {
-            let mut map: HashMap<LKey, Vec<u32>> = HashMap::new();
+            let mut map: HashMap<LKey, Vec<u32>> = HashMap::default();
             for (i, v) in arr.data.iter().enumerate() {
                 match v {
                     Value::Number(n) => map.entry(num_key(*n)).or_default().push(i as u32),
@@ -518,8 +615,34 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let t = self.ev.trim(s, r);
         let sheet = &self.wb().sheets[s];
         let has_spill = sheet.spill.keys().any(|(rr, cc)| t.contains(*rr, *cc));
+        if !has_spill && scan_whole(sheet, &t) {
+            // a tall range on a narrow sheet: one pass over the rows beats a lookup per row
+            for (&(rr, cc), cell) in sheet.cells.range((t.r1, t.c1)..=(t.r2, t.c2)) {
+                if cc < t.c1 || cc > t.c2 {
+                    continue;
+                }
+                if cell.formula.is_none() {
+                    if !cell.value.is_empty() {
+                        f(rr, cc, cell.value.clone());
+                    }
+                    continue;
+                }
+                let v = self.ev.cell_value(s, rr, cc);
+                if !v.is_empty() {
+                    f(rr, cc, v);
+                }
+            }
+            return;
+        }
         for rr in t.r1..=t.r2 {
-            for ((_, cc), _) in sheet.row_cells(rr, t.c1, t.c2) {
+            for ((_, cc), cell) in sheet.row_cells(rr, t.c1, t.c2) {
+                // plain values are read straight from the cell (no second lookup)
+                if cell.formula.is_none() {
+                    if !cell.value.is_empty() {
+                        f(rr, *cc, cell.value.clone());
+                    }
+                    continue;
+                }
                 let v = self.ev.cell_value(s, rr, *cc);
                 if !v.is_empty() {
                     f(rr, *cc, v);
@@ -651,7 +774,7 @@ pub fn eval_formula_values_at(wb: &Workbook, sheet: usize, r: u32, c: u32, formu
     let Ok(ast) = super::parse(formula.strip_prefix('=').unwrap_or(formula)) else { return vec![Value::Error(XlError::Name)] };
     let mut ev = Evaluator::new(wb);
     ev.use_stored = true;
-    let ctx = Ctx { ev: &ev, sheet, row: r, col: c };
+    let ctx = Ctx { ev: &ev, sheet, row: r, col: c, vars: None };
     let v = ctx.eval(&ast);
     match v {
         EV::V(v) => vec![v],
@@ -666,7 +789,7 @@ pub fn eval_formula_at(wb: &Workbook, sheet: usize, r: u32, c: u32, formula: &st
     let mut ev = Evaluator::new(wb);
     ev.use_stored = true;
     let _ = &mut ev;
-    let ctx = Ctx { ev: &ev, sheet, row: r, col: c };
+    let ctx = Ctx { ev: &ev, sheet, row: r, col: c, vars: None };
     let v = ctx.eval(&ast);
     ctx.scalar(&v)
 }

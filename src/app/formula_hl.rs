@@ -35,14 +35,24 @@ pub fn ref_spans(text: &str, wb: &tabula::workbook::Workbook, own_sheet: usize) 
     let mut keys: Vec<String> = Vec::new();
     let mut out = Vec::new();
     for t in toks {
-        let TokKind::Ref(r) = &t.kind else { continue };
-        if r.invalid || t.end > body.len() {
+        if t.end > body.len() {
             continue;
         }
-        let sheet = match &r.sheet {
-            None => Some(own_sheet),
-            Some(n) if n.contains('[') => None,
-            Some(n) => wb.sheet_index(n),
+        let (sheet, range) = match &t.kind {
+            TokKind::Ref(r) if !r.invalid => (
+                match &r.sheet {
+                    None => Some(own_sheet),
+                    Some(n) if n.contains('[') => None,
+                    Some(n) => wb.sheet_index(n),
+                },
+                r.range(),
+            ),
+            // a name that stands for cells
+            TokKind::Name(n) => match tabula::names::area(wb, own_sheet, n) {
+                Some((s, r)) => (Some(s), r),
+                None => continue,
+            },
+            _ => continue,
         };
         // the same reference written twice gets the same colour
         let key = body[t.start..t.end].replace('$', "").to_lowercase();
@@ -53,13 +63,13 @@ pub fn ref_spans(text: &str, wb: &tabula::workbook::Workbook, own_sheet: usize) 
                 keys.len() - 1
             }
         };
-        out.push(RefSpan { start: t.start + 1, end: t.end + 1, colour: REF_COLOURS[i % REF_COLOURS.len()], sheet, range: r.range() });
+        out.push(RefSpan { start: t.start + 1, end: t.end + 1, colour: REF_COLOURS[i % REF_COLOURS.len()], sheet, range });
     }
     out
 }
 
 /// Escape text for Slint's markdown so it shows exactly as typed.
-fn md_escape(s: &str, out: &mut String) {
+pub fn md_escape(s: &str, out: &mut String) {
     let mut line_start = out.is_empty() || out.ends_with('\n');
     for ch in s.chars() {
         match ch {

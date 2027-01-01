@@ -17,7 +17,7 @@ pub const QAT_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("redo", "Redo", "redo", "Do again what you just undid."),
     ("filter", "Filter", "filter", "Turn filtering on or off for the current range."),
     ("filter-clear", "Clear Filter", "filter-clear", "Clear the filters in the current range so every row shows again."),
-    ("sort-az", "Sort Ascending", "sort", "Sort from lowest to highest."),
+    ("sort-az", "Sort Ascending", "sort-az", "Sort from lowest to highest."),
     ("sort-dialog", "Sort…", "sort", "Sort by several columns or with custom options."),
     ("cut", "Cut", "cut", "Move the selection to the clipboard."),
     ("copy", "Copy", "copy", "Copy the selection to the clipboard."),
@@ -25,6 +25,8 @@ pub const QAT_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("paste-values", "Paste Values", "paste-values", "Paste only the values."),
     ("format-painter", "Format Painter", "painter", "Copy formatting from one place and apply it to another."),
     ("convert-text", "Convert to Text", "convert-text", "Turn the selected cells into text."),
+    ("track", "Track Calculation", "track", "Follow a cell back to its data and on to what uses it."),
+    ("flash-fill", "Flash Fill", "flash-fill", "Fill in a column from an example or two."),
     ("text-to-columns", "Text to Columns", "text-cols", "Split one column of text into several."),
     ("insert-fn", "Insert Function", "func", "Choose a function and fill in its arguments."),
     ("calculate", "Calculate Now", "calc", "Calculate the whole workbook now."),
@@ -33,7 +35,14 @@ pub const QAT_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("page-break-preview", "Page Break Preview", "page-break-preview", "See and move where the pages will break when printed."),
     ("data-validation", "Data Validation", "validation", "Choose what can be typed into cells."),
     ("edit-links", "Edit Links", "links", "See and update links to other workbooks."),
-    ("options", "Options", "format", "Theme, colours and other preferences."),
+    ("valign-all-top", "Top Align All Cells", "align-all-top", "Align every cell on every sheet to the top."),
+    ("valign-all-middle", "Middle Align All Cells", "align-all-middle", "Align every cell on every sheet to the middle."),
+    ("valign-all-bottom", "Bottom Align All Cells", "align-all-bottom", "Align every cell on every sheet to the bottom."),
+    ("import", "Import Data", "import", "Bring in data from a CSV, text, PDF or other file."),
+    ("spelling", "Fix Misspellings", "spelling", "Find entries that are nearly the same as another and rename them."),
+    ("bloat", "Find Unused Data", "unused", "Look for sheets the rest of the workbook doesn't use."),
+    ("focus-cell", "Focus Cell", "focus-cell", "Highlight the row and column of the selected cell."),
+    ("options", "Options", "gear", "Theme, colours and other preferences."),
 ];
 
 pub const QAT_DEFAULT: &[&str] = &["save", "save-as", "filter-clear", "undo", "redo"];

@@ -22,7 +22,8 @@ pub fn read(path: &Path) -> Result<Workbook, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
     let delim = sniff(&text, &super::ext(path));
     let mut rdr = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(delim).from_reader(text.as_bytes());
-    let mut wb = Workbook::empty();
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
     let name = path.file_stem().map(|s| s.to_string_lossy().chars().take(31).collect()).unwrap_or_else(|| "Sheet1".to_string());
     wb.sheets.push(Sheet::new(&name));
     for (r, rec) in rdr.records().enumerate() {

@@ -1,7 +1,7 @@
 //! Dialog population and OK/Cancel handling.
 
 use super::{App, Pending, from_color, rgb};
-use crate::{CheckItemVM, Dlg, RuleVM, SortLevelVM, State, TcColVM};
+use crate::{CheckItemVM, Dlg, SortLevelVM, State, TcColVM};
 
 const DATE_ORDERS: [&str; 6] = ["DMY", "MDY", "YMD", "MYD", "DYM", "YDM"];
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -22,7 +22,7 @@ fn sv(v: &[&str]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(v.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()))
 }
 
-fn border_idx(b: &Border) -> i32 {
+pub fn border_idx(b: &Border) -> i32 {
     match b.style {
         BorderStyle::None => 0,
         BorderStyle::Thin => 1,
@@ -32,6 +32,12 @@ fn border_idx(b: &Border) -> i32 {
         BorderStyle::Dotted => 5,
         BorderStyle::Double => 6,
         BorderStyle::Hair => 7,
+        BorderStyle::MediumDashed => 8,
+        BorderStyle::DashDot => 9,
+        BorderStyle::MediumDashDot => 10,
+        BorderStyle::DashDotDot => 11,
+        BorderStyle::MediumDashDotDot => 12,
+        BorderStyle::SlantDashDot => 13,
     }
 }
 fn idx_border(i: i32, color: u32) -> Border {
@@ -43,6 +49,12 @@ fn idx_border(i: i32, color: u32) -> Border {
         5 => BorderStyle::Dotted,
         6 => BorderStyle::Double,
         7 => BorderStyle::Hair,
+        8 => BorderStyle::MediumDashed,
+        9 => BorderStyle::DashDot,
+        10 => BorderStyle::MediumDashDot,
+        11 => BorderStyle::DashDotDot,
+        12 => BorderStyle::MediumDashDotDot,
+        13 => BorderStyle::SlantDashDot,
         _ => BorderStyle::None,
     };
     Border { style, color }
@@ -65,14 +77,12 @@ impl App {
             "find" => d.set_find_status("".into()),
             "insert-cells" | "delete-cells" => d.set_ins_mode(if sel.cols() > sel.rows() { 1 } else { 0 }),
             "function" => {
-                d.set_fn_search("".into());
-                d.set_fn_sel(0);
-                d.set_fn_list(sv(&self.fn_all.iter().map(|s| s.as_str()).collect::<Vec<_>>()));
+                self.open_function();
             }
             "sort" => {
-                let region = if let Some(af) = self.wb.sheet().autofilter.clone().filter(|a| a.range.contains(sel.r1, sel.c1)) { af.range } else { ops::data_region(self.wb.sheet(), sel) };
+                let region = if let Some(af) = self.wb.sheet().filter_at(sel.r1, sel.c1) { af.range } else { ops::data_region(self.wb.sheet(), sel) };
                 self.sort_region = region;
-                let header = ops::guess_header(&self.wb, si, region) || self.wb.sheet().autofilter.is_some();
+                let header = ops::guess_header(&self.wb, si, region) || self.wb.sheet().filter_button(region.r1, region.c1).is_some();
                 d.set_sort_header(header);
                 self.sort_levels = vec![(self.cursor().1.clamp(region.c1, region.c2) - region.c1, true)];
                 self.refresh_sort_dialog();
@@ -92,64 +102,9 @@ impl App {
                 d.set_tc_dest(CellRef::new(sel.r1, sel.c1).to_a1().into());
                 self.start_tc_wizard();
             }
-            "cond-manage" => {
-                d.set_cf_sel(-1);
-                self.refresh_cf_rules();
-            }
             _ => {}
         }
         self.set_dialog(name);
-    }
-
-    fn refresh_cf_rules(&self) {
-        let __ui = self.ui();
-        let d = __ui.global::<Dlg>();
-        let rules: Vec<RuleVM> = self
-            .wb
-            .sheet()
-            .cond_formats
-            .iter()
-            .map(|cf| RuleVM {
-                text: match &cf.rule {
-                    CfRule::CellIs { op, v1, v2 } => {
-                        if op.contains("between") { format!("Cell value {} {} and {}", op, v1, v2) } else { format!("Cell value {} {}", op, v1) }
-                    }
-                    CfRule::TextContains(t) => format!("Text contains \"{}\"", t),
-                    CfRule::BeginsWith(t) => format!("Text begins with \"{}\"", t),
-                    CfRule::EndsWith(t) => format!("Text ends with \"{}\"", t),
-                    CfRule::Duplicate => "Duplicate values".into(),
-                    CfRule::Unique => "Unique values".into(),
-                    CfRule::Top { n, percent, bottom } => format!("{} {}{}", if *bottom { "Bottom" } else { "Top" }, n, if *percent { "%" } else { "" }),
-                    CfRule::Average { above } => if *above { "Above average".into() } else { "Below average".into() },
-                    CfRule::Blanks => "Blank cells".into(),
-                    CfRule::NoBlanks => "No blanks".into(),
-                    CfRule::Errors => "Errors".into(),
-                    CfRule::Formula(f) => format!("Formula: {}", f),
-                    CfRule::ColorScale2 { .. } => "2-colour scale".into(),
-                    CfRule::ColorScale3 { .. } => "3-colour scale".into(),
-                    CfRule::DataBar { .. } => "Data bar".into(),
-                }
-                .into(),
-                range: cf.range.to_a1().into(),
-            })
-            .collect();
-        d.set_cf_rules(ModelRc::new(VecModel::from(rules)));
-    }
-
-    pub fn open_cf_dialog(&mut self, t: i32, op: i32) {
-        let __ui = self.ui();
-        let d = __ui.global::<Dlg>();
-        d.set_cf_type(t);
-        d.set_cf_op(op);
-        d.set_cf_v1(if (6..=9).contains(&t) { "10".into() } else { "".into() });
-        d.set_cf_v2("".into());
-        d.set_cf_preset(0);
-        d.set_cf_stop(false);
-        let sel = self.sel();
-        let r = ops::data_region(self.wb.sheet(), sel);
-        let r = if sel.rows() * sel.cols() > 1 { sel } else { r };
-        d.set_cf_range(abs_a1(r).into());
-        self.set_dialog("cond-format");
     }
 
     pub fn open_format_cells(&mut self, tab: Option<i32>) {
@@ -157,9 +112,19 @@ impl App {
         let d = ui.global::<Dlg>();
         let sh = self.wb.sheet();
         let (r, c) = sh.cursor;
-        let st = self.wb.style(sh.style_id(r, c)).clone();
+        let mut st = self.wb.style(sh.style_id(r, c)).clone();
         let sel = self.sel();
         d.set_fc_multi(sel.rows() > 1 || sel.cols() > 1);
+        if let (true, Some((_, s))) = (self.fc_for_style, &self.style_edit) {
+            st = s.style.clone();
+            d.set_fc_multi(false);
+        }
+        d.set_fc_rule(self.fc_for_rule);
+        if self.fc_for_rule {
+            st = self.cond_style();
+            d.set_fc_multi(false);
+        }
+        self.refresh_palette();
         // number
         let f = st.num_fmt.clone();
         let (cat, dec) = classify_format(&f);
@@ -191,10 +156,7 @@ impl App {
         d.set_fc_merge(sh.merge_at(r, c).is_some());
         d.set_fc_rotation(st.rotation as i32);
         // font
-        let mut fonts: Vec<&str> = vec![
-            "Calibri", "Aptos Narrow", "Arial", "Cambria", "Candara", "Consolas", "Courier New", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana", "Carlito",
-            "Liberation Sans", "Liberation Serif", "DejaVu Sans", "Noto Sans",
-        ];
+        let mut fonts = super::commands::FONTS.to_vec();
         if !fonts.contains(&st.font_name.as_str()) {
             fonts.insert(0, &st.font_name);
         }
@@ -358,10 +320,52 @@ impl App {
         let locked = d.get_fc_locked();
         let hidden = d.get_fc_hidden();
         let merge = d.get_fc_merge();
+        let size = (size * 10.0).round().clamp(10.0, 4090.0) as u16;
+        if self.fc_for_style || self.fc_for_rule {
+            let mut own = Style::default();
+            let (st, rule) = match &mut self.style_edit {
+                Some((_, st)) if self.fc_for_style => (Some(&mut st.style), false),
+                _ => (Some(&mut own), true),
+            };
+            if let Some(st) = st {
+                let [left, right, top, bottom] = [bl, br, bt, bb].map(|b| idx_border(b, bcol));
+                *st = Style {
+                    num_fmt: code,
+                    fixed_date: false,
+                    font_name: font,
+                    font_size: size,
+                    bold: fs >= 2,
+                    italic: fs == 1 || fs == 3,
+                    underline: ul,
+                    strike,
+                    script,
+                    font_color: fcol,
+                    fill,
+                    h_align: h,
+                    v_align: v,
+                    wrap,
+                    shrink,
+                    indent,
+                    rotation: rot,
+                    left,
+                    right,
+                    top,
+                    bottom,
+                    locked,
+                    hidden,
+                    cell_style: st.cell_style.clone(),
+                };
+            }
+            if rule {
+                self.cond_styled(&own);
+            }
+            return;
+        }
         self.checkpoint();
         let si = self.wb.active;
         let areas = self.sel_areas();
         let multi = areas.len() > 1;
+        let fit = self.rows_to_fit();
         for sel in areas {
         ops::modify_style(&mut self.wb, si, sel, |s| {
             s.num_fmt = code.clone();
@@ -374,7 +378,7 @@ impl App {
             s.font_name = font.clone();
             s.bold = fs >= 2;
             s.italic = fs == 1 || fs == 3;
-            s.font_size = (size * 10.0).round().clamp(10.0, 4090.0) as u16;
+            s.font_size = size;
             s.underline = ul;
             s.font_color = fcol;
             s.strike = strike;
@@ -408,6 +412,10 @@ impl App {
         } else if !merge && had {
             sh.merges.retain(|m| m.intersect(&sel).is_none());
         }
+        }
+        self.fit_rows(fit);
+        for c in [fcol, fill, [bl, br, bt, bb, bih, biv].iter().any(|b| *b > 0).then_some(bcol)].into_iter().flatten() {
+            self.note_colour(c);
         }
         self.after_change();
     }
@@ -509,7 +517,7 @@ impl App {
                 breaks.push(p);
             }
         }
-        self.tc = super::TcState { step: 1, breaks, formats: vec![], sel_col: 0, dragging: None };
+        self.tc = super::TcState { breaks, formats: vec![], sel_col: 0, dragging: None };
         d.set_tc_fixed(!delimited && !self.tc.breaks.is_empty());
         d.set_tc_guess(
             format!(
@@ -621,11 +629,15 @@ impl App {
         self.refresh();
     }
 
-    pub fn open_filter_popup(&mut self, _r: u32, c: u32, x: f32, y: f32) {
+    pub fn open_filter_popup(&mut self, r: u32, c: u32, x: f32, y: f32) {
+        if !self.may(tabula::protect::Allow::AutoFilter) {
+            return;
+        }
         let si = self.wb.active;
         self.filter_col = c;
-        let vals = ops::filter_values(&self.wb, si, c);
-        let current = self.wb.sheet().autofilter.as_ref().and_then(|a| a.filters.get(&c).cloned());
+        self.filter_row = r;
+        let vals = ops::filter_values(&self.wb, si, r, c);
+        let current = self.wb.sheet().filter_button(r, c).and_then(|a| a.filters.get(&c).cloned());
         let __ui = self.ui();
         let d = __ui.global::<Dlg>();
         d.set_flt_op(0);
@@ -635,19 +647,26 @@ impl App {
             d.set_flt_op(ops_list.iter().position(|o| o == op).unwrap_or(0) as i32);
             d.set_flt_value(value.clone().into());
         }
+        // for filters without a list of values, tick those of the rows they let through
+        let through: Option<std::collections::HashSet<String>> = match (&current, self.wb.sheet().filter_button(r, c)) {
+            (Some(f @ (ColFilter::Both { .. } | ColFilter::Color { .. } | ColFilter::Kept { .. })), Some(a)) => {
+                Some((a.range.r1 + 1..=a.range.r2).filter(|r| ops::filter_passes(&self.wb, si, *r, c, f)).map(|r| ops::filter_key(&self.wb, si, r, c)).collect())
+            }
+            _ => None,
+        };
         self.filter_items = vals
             .into_iter()
             .map(|(k, label)| {
                 let checked = match &current {
                     Some(ColFilter::Values(set)) => set.contains(&k),
-                    _ => true,
+                    _ => through.as_ref().is_none_or(|t| t.contains(&k)),
                 };
                 (k, label, checked)
             })
             .collect();
+        self.filter_was = self.filter_items.iter().map(|i| i.2).collect();
         d.set_flt_search("".into());
-        let af = self.wb.sheet().autofilter.as_ref().map(|a| a.range.r1).unwrap_or(0);
-        d.set_flt_title(self.wb.display(si, af, c).text.into());
+        d.set_flt_title(self.wb.display(si, r, c).text.into());
         d.set_flt_x(x - 240.0);
         d.set_flt_y(y);
         self.refresh_filter_items("");
@@ -702,15 +721,6 @@ impl App {
         self.refresh_dd_dialog();
     }
 
-    pub fn fn_search(&mut self, t: &str) {
-        let __ui = self.ui();
-        let d = __ui.global::<Dlg>();
-        let u = t.to_uppercase();
-        let list: Vec<&str> = self.fn_all.iter().filter(|f| f.contains(&u)).map(|s| s.as_str()).collect();
-        d.set_fn_list(sv(&list));
-        d.set_fn_sel(0);
-    }
-
     /// Dialog OK/cancel and dialog-specific commands. Returns false if unknown.
     pub fn dialog_command(&mut self, cmd: &str) -> bool {
         if cmd.starts_with("fd-") {
@@ -721,7 +731,13 @@ impl App {
         let st = ui.global::<State>();
         let si = self.wb.active;
         match cmd {
+            "dialog-cancel" if std::mem::take(&mut self.fc_for_style) => self.show_style_edit(),
+            "dialog-cancel" if std::mem::take(&mut self.fc_for_rule) => self.back_to_rule(),
+            "dialog-cancel" if st.get_dialog() == "cond-format" => {
+                self.cond_command("ce-cancel");
+            }
             "dialog-cancel" => {
+                self.style_edit = None;
                 if st.get_dialog() == "file" {
                     self.fd_cancelled();
                 }
@@ -752,7 +768,13 @@ impl App {
             "fc-ok" => {
                 st.set_dialog("".into());
                 self.apply_format_cells();
-                self.focus_grid();
+                if std::mem::take(&mut self.fc_for_style) {
+                    self.show_style_edit();
+                } else if std::mem::take(&mut self.fc_for_rule) {
+                    self.back_to_rule();
+                } else {
+                    self.focus_grid();
+                }
             }
             "ps-ok" => {
                 st.set_dialog("".into());
@@ -764,6 +786,7 @@ impl App {
                     5 => PasteWhat::AllExceptBorders,
                     6 => PasteWhat::ColumnWidths,
                     7 => PasteWhat::Negative,
+                    8 => PasteWhat::Validation,
                     _ => PasteWhat::All,
                 };
                 let op = match d.get_ps_op() {
@@ -897,70 +920,6 @@ impl App {
                 }
                 self.focus_grid();
             }
-            "cf-new" => {
-                self.open_cf_dialog(0, 4);
-            }
-            "cf-delete" => {
-                let i = d.get_cf_sel();
-                if i >= 0 && (i as usize) < self.wb.sheet().cond_formats.len() {
-                    self.checkpoint();
-                    self.wb.sheet_mut().cond_formats.remove(i as usize);
-                    d.set_cf_sel(-1);
-                    self.refresh_cf_rules();
-                }
-            }
-            "cf-ok" => {
-                let range = d.get_cf_range().to_string();
-                let Some(rg) = parse_range(range.trim().trim_start_matches('=')) else {
-                    self.message("Conditional Formatting", "The 'Applies to' range isn't valid.");
-                    return true;
-                };
-                let t = d.get_cf_type();
-                let v1 = d.get_cf_v1().to_string();
-                let v2 = d.get_cf_v2().to_string();
-                let n: u32 = v1.trim().parse().unwrap_or(10);
-                let ops_list = ["between", "not between", "=", "<>", ">", "<", ">=", "<="];
-                let rule = match t {
-                    0 => CfRule::CellIs { op: ops_list[d.get_cf_op().clamp(0, 7) as usize].into(), v1, v2 },
-                    1 => CfRule::TextContains(v1),
-                    2 => CfRule::BeginsWith(v1),
-                    3 => CfRule::EndsWith(v1),
-                    4 => CfRule::Duplicate,
-                    5 => CfRule::Unique,
-                    6 => CfRule::Top { n, percent: false, bottom: false },
-                    7 => CfRule::Top { n, percent: false, bottom: true },
-                    8 => CfRule::Top { n, percent: true, bottom: false },
-                    9 => CfRule::Top { n, percent: true, bottom: true },
-                    10 => CfRule::Average { above: true },
-                    11 => CfRule::Average { above: false },
-                    12 => CfRule::Blanks,
-                    13 => CfRule::NoBlanks,
-                    14 => CfRule::Errors,
-                    15 => CfRule::Formula(if v1.starts_with('=') { v1 } else { format!("={}", v1) }),
-                    16 => CfRule::ColorScale2 { min: from_color(d.get_cf_c1()), max: from_color(d.get_cf_c3()) },
-                    17 => CfRule::ColorScale3 { min: from_color(d.get_cf_c1()), mid: from_color(d.get_cf_c2()), max: from_color(d.get_cf_c3()) },
-                    _ => CfRule::DataBar { color: from_color(d.get_cf_c1()) },
-                };
-                let format = match d.get_cf_preset() {
-                    0 => CfFormat { fill: Some(0xFFC7CE), font_color: Some(0x9C0006), bold: false, italic: false },
-                    1 => CfFormat { fill: Some(0xFFEB9C), font_color: Some(0x9C5700), bold: false, italic: false },
-                    2 => CfFormat { fill: Some(0xC6EFCE), font_color: Some(0x006100), bold: false, italic: false },
-                    3 => CfFormat { fill: Some(0xFFC7CE), font_color: None, bold: false, italic: false },
-                    4 => CfFormat { fill: None, font_color: Some(0xC00000), bold: false, italic: false },
-                    5 => CfFormat { fill: None, font_color: None, bold: true, italic: false },
-                    _ => CfFormat { fill: Some(from_color(d.get_cf_custom())), font_color: None, bold: false, italic: false },
-                };
-                if let CfRule::Formula(f) = &rule {
-                    if tabula::formula::parse(f.trim_start_matches('=')).is_err() {
-                        self.message("Conditional Formatting", "There's a problem with this formula.");
-                        return true;
-                    }
-                }
-                st.set_dialog("".into());
-                self.checkpoint();
-                self.wb.sheet_mut().cond_formats.push(CondFormat { range: rg, rule, format, stop_if_true: d.get_cf_stop() });
-                self.focus_grid();
-            }
             "find-next" => {
                 let what = d.get_find_text().to_string();
                 if what.is_empty() {
@@ -1056,6 +1015,8 @@ impl App {
                         let i: usize = p[7..].parse().unwrap_or(0);
                         self.rename_sheet(i, &text);
                     }
+                    p if self.table_input(p, &text) => {}
+                    p if self.slicer_input(p, &text) => {}
                     p => {
                         self.object_input(p, &text);
                     }
@@ -1067,6 +1028,7 @@ impl App {
                 match self.confirm.take().as_deref() {
                     Some("move") => self.finish_move(),
                     Some("tc") => self.finish_tc(),
+                    Some(c) if c.starts_with("open-link:") => self.open_link_target(&c["open-link:".len()..]),
                     Some(c) if c.starts_with("pivot-replace:") => self.confirm_pivot_replace(c),
                     Some("fd-overwrite") => {
                         if let Some(p) = self.fd_pending_path.take() {
@@ -1086,6 +1048,26 @@ impl App {
                 } else if st.get_dialog() == "file" {
                     // built-in Save As is open: continue the pending close/exit after it saves
                     self.fd_then_pending = true;
+                }
+            }
+            "msg-lossy" => {
+                st.set_dialog("".into());
+                self.lossy_ok = self.wb.path.clone();
+                if self.save(false) {
+                    if let Some(p) = self.pending.take() {
+                        self.after_saving(p);
+                    }
+                }
+                self.focus_grid();
+            }
+            "msg-saveas" => {
+                st.set_dialog("".into());
+                if self.save(true) {
+                    if let Some(p) = self.pending.take() {
+                        self.after_saving(p);
+                    }
+                } else if st.get_dialog() == "file" {
+                    self.fd_then_pending = self.pending.is_some();
                 }
             }
             "msg-nosave" => {
@@ -1115,8 +1097,12 @@ impl App {
                 self.checkpoint();
                 let all = self.filter_items.iter().all(|i| i.2);
                 let set: std::collections::HashSet<String> = self.filter_items.iter().filter(|i| i.2).map(|i| i.0.clone()).collect();
-                if let Some(af) = self.wb.sheet_mut().autofilter.as_mut() {
-                    if op_i > 0 && !val.is_empty() {
+                let same = self.filter_items.iter().map(|i| i.2).eq(self.filter_was.iter().copied());
+                if let Some(af) = self.wb.sheets[si].filter_at_mut(self.filter_row, col) {
+                    let special = matches!(af.filters.get(&col), Some(ColFilter::Both { .. } | ColFilter::Color { .. } | ColFilter::Kept { .. }));
+                    if op_i == 0 && same && special {
+                        // nothing changed: leave Excel's filter as it is
+                    } else if op_i > 0 && !val.is_empty() {
                         af.filters.insert(col, ColFilter::Custom { op: ops_list[op_i as usize].into(), value: val });
                     } else if all {
                         af.filters.remove(&col);
@@ -1131,18 +1117,20 @@ impl App {
                 st.set_dialog("".into());
                 let col = self.filter_col;
                 self.checkpoint();
-                if let Some(af) = self.wb.sheet_mut().autofilter.as_mut() {
+                if let Some(af) = self.wb.sheets[si].filter_at_mut(self.filter_row, col) {
                     af.filters.remove(&col);
                 }
                 ops::apply_filters(&mut self.wb, si);
             }
             "flt-sort-az" | "flt-sort-za" => {
                 st.set_dialog("".into());
-                if let Some(af) = self.wb.sheet().autofilter.clone() {
+                if let Some(af) = self.wb.sheet().filter_button(self.filter_row, self.filter_col).cloned() {
                     self.checkpoint();
                     let mut rg = af.range;
                     let (ur, _) = self.wb.sheet().used_extent();
-                    rg.r2 = rg.r2.max(ur.saturating_sub(1));
+                    if self.wb.sheet().table_at(rg.r1, rg.c1).is_none() {
+                        rg.r2 = rg.r2.max(ur.saturating_sub(1));
+                    }
                     ops::sort_range(&mut self.wb, si, rg, &[ops::SortKey { col: self.filter_col, ascending: cmd == "flt-sort-az" }], true);
                     self.after_change();
                     ops::apply_filters(&mut self.wb, si);
@@ -1164,8 +1152,7 @@ impl App {
         if i >= self.wb.sheets.len() {
             return;
         }
-        let old = self.wb.sheets[i].name.clone();
-        if old == new {
+        if self.wb.sheets[i].name == new {
             return;
         }
         if self.wb.sheet_index(new).map(|j| j != i).unwrap_or(false) {
@@ -1173,29 +1160,25 @@ impl App {
             return;
         }
         self.checkpoint();
-        self.wb.sheets[i].name = new.to_string();
-        self.wb.for_each_ref_mut(|r| {
-            if r.sheet.eq_ignore_ascii_case(&old) {
-                r.sheet = new.to_string();
-            }
-            true
-        });
-        for s in self.wb.sheets.iter_mut() {
-            s.cells.for_each_mut(|_, cell| {
-                if let Some(f) = &cell.formula {
-                    let nf = tabula::formula::refs::rename_sheet(f, &old, new);
-                    if nf != *f {
-                        cell.ast = tabula::formula::parse(&nf).ok().map(std::sync::Arc::new);
-                        cell.formula = Some(nf);
-                    }
-                }
-            });
-        }
+        tabula::sheetcopy::rename(&mut self.wb, i, new);
         self.refresh();
     }
 
     pub fn goto_ref(&mut self, t: &str) {
         let t = t.trim().trim_start_matches('=');
+        if parse_range(&t.replace('$', "")).is_none() {
+            if let Some((s, r)) = tabula::names::area(&self.wb, self.wb.active, t) {
+                self.wb.active = s;
+                self.set_selection((r.r1, r.c1), (r.r2, r.c2), (r.r1, r.c1));
+                self.ensure_visible(r.r1, r.c1);
+                self.refresh();
+                return;
+            }
+            if tabula::names::find(&self.wb, self.wb.active, t).is_some() {
+                self.message("Go To", "That name doesn't stand for cells. Use Formulas > Name Manager to see it.");
+                return;
+            }
+        }
         let (sheet, rest) = match t.rsplit_once('!') {
             Some((s, r)) => (Some(s.trim_matches('\'').replace("''", "'")), r),
             None => (None, t),
@@ -1220,7 +1203,7 @@ impl App {
     }
 }
 
-fn abs_a1(r: Range) -> String {
+pub fn abs_a1(r: Range) -> String {
     if r.is_full_cols() {
         return format!("${}:${}", col_to_letters(r.c1), col_to_letters(r.c2));
     }

@@ -1,10 +1,17 @@
 //! Application controller: owns the workbook, view state, undo stack and drives the Slint UI.
 
 pub mod commands;
+pub mod cond_ui;
+pub mod datatools;
 pub mod dialogs;
+pub mod flash_ui;
+pub mod formula_help;
+pub mod sheets_ui;
+pub mod tracker;
 pub mod filedlg;
 pub mod keys;
 pub mod objects;
+mod pivot_ui;
 pub mod chartfmt;
 pub mod notes;
 pub mod printing;
@@ -12,8 +19,16 @@ pub mod links_ui;
 pub mod formula_hl;
 pub mod validation_ui;
 pub mod settings;
+mod names_ui;
+mod weblinks_ui;
+pub mod protect_ui;
+mod slicers_ui;
+mod tables_ui;
+pub mod styles_ui;
+pub mod menu_tools;
 pub mod qat;
 pub mod jobs;
+pub mod calc;
 pub mod selectdata;
 pub mod breaks;
 pub mod render;
@@ -135,6 +150,43 @@ pub struct App {
     pub show_formulas: bool,
     pub painter: Option<Clip>,
     pub last_border: String,
+    /// The cell style open in the Style window, with the name it had (none for a new one).
+    pub style_edit: Option<(Option<String>, tabula::cell_styles::CellStyle)>,
+    /// Format Cells is open for that style, not for cells.
+    pub fc_for_style: bool,
+    /// Or for a conditional formatting rule.
+    pub fc_for_rule: bool,
+    /// What the conditional formatting windows are working on.
+    pub cf_edit: cond_ui::CfEdit,
+    pub cf_work: cond_ui::CfWork,
+    pub cf_quick: String,
+    /// The list and prompt under a formula being typed.
+    pub hints: formula_help::Hints,
+    /// What Flash Fill offers for the entry being typed, and the text it was turned down for.
+    pub flash: Option<tabula::flash::Found>,
+    pub flash_no: Option<(usize, u32, u32)>,
+    pub tracker: Option<tracker::Tracker>,
+    /// The explanation of the selected cell's error, and the cell and change it was made for.
+    #[allow(clippy::type_complexity)]
+    pub err_help: Option<((u64, (usize, u32, u32)), Option<tabula::errhelp::Help>)>,
+    /// The cell whose explanation has been closed.
+    pub err_closed: Option<(usize, u32, u32)>,
+    /// The sheet tabs selected (Ctrl or Shift+click), and how many sheets there were then.
+    pub tabs_sel: std::collections::BTreeSet<usize>,
+    pub tabs_count: usize,
+    /// The sheets Save As is making a file of.
+    pub fd_export: Option<Vec<usize>>,
+    /// The other windows in Move or Copy's list, by process.
+    pub move_to: Vec<sheets_ui::Other>,
+    pub published: String,
+    /// The Open window is choosing a file to take cell styles from.
+    pub fd_merge: bool,
+    /// The file dialog is choosing a file to import: one kind, or any.
+    pub fd_import: Option<Option<usize>>,
+    pub importing: Option<datatools::Importing>,
+    /// Find Unused Data: what was found, and which are ticked.
+    pub unused: Vec<(tabula::bloat::Finding, bool)>,
+    pub fixing: datatools::Fixing,
     pub last_fill: Option<u32>,
     pub last_font_color: u32,
     pub last_action: Option<String>,
@@ -145,21 +197,28 @@ pub struct App {
     // dialog scratch state
     pub filter_col: u32,
     pub filter_items: Vec<(String, String, bool)>,
+    /// The heading row of the filter whose list is open.
+    pub filter_row: u32,
+    /// The style picked for a table being made.
+    pub table_style: Option<String>,
+    /// The name being edited (None: a new one), and whether to go back to the Name Manager.
+    pub name_edit: (Option<(Option<usize>, usize)>, bool),
+    /// The ticks as they were when the filter's list opened.
+    pub filter_was: Vec<bool>,
     pub sort_region: Range,
     pub sort_levels: Vec<(u32, bool)>,
     pub dd_region: Range,
     pub dd_checked: Vec<bool>,
     pub input_purpose: String,
     pub tab_menu_index: usize,
-    pub fn_all: Vec<String>,
-    pub ps_after: Option<String>,
     pub ghost: Option<Range>,
     pub sel_box: Option<(f32, f32, f32, f32)>,
     pub handle_at: Option<(f32, f32)>,
     pub confirm: Option<String>,
+    /// The file that may be saved over, though its type can't hold everything in the workbook.
+    pub lossy_ok: Option<std::path::PathBuf>,
     pub pending_move: Option<(Range, Range, bool)>,
     pub tc_pending: Option<(Range, tabula::ops::TcOptions, (u32, u32))>,
-    pub wheel_acc: (f32, f32),
     // models (kept to update in place)
     pub models: Models,
     // text to columns wizard state
@@ -173,6 +232,7 @@ pub struct App {
     pub fd_pending_path: Option<std::path::PathBuf>,
     // charts and PivotTables
     pub sel_chart: Option<usize>,
+    pub slicer_ui: slicers_ui::SlicerUi,
     /// True while Ctrl+clicking adds another area to the selection.
     pub adding_area: bool,
     /// Selected element of the selected chart (and data point).
@@ -183,6 +243,21 @@ pub struct App {
     // notes
     pub note_edit: Option<(usize, u32, u32)>,
     pub note_hover: Option<(u32, u32)>,
+    /// A change has been made since protection was last checked.
+    pub guard_due: bool,
+    pub asking: protect_ui::Asking,
+    /// The password chosen in Save As, until the save starts (None inside: no password).
+    pub fd_new_password: Option<Option<std::sync::Arc<str>>>,
+    /// When the changes not yet saved began.
+    pub unsaved_since: Option<std::time::Instant>,
+    /// It's been said why this workbook can't be auto-saved.
+    pub autosave_told: bool,
+    /// The save in progress is an auto save.
+    pub autosaving: bool,
+    /// When the workbook's file was changed, as of opening or saving it.
+    pub file_time: Option<std::time::SystemTime>,
+    /// The linked cell the mouse went down on, and when.
+    pub link_press: Option<(u32, u32, std::time::Instant)>,
     pub show_all_notes: bool,
     // chart data ranges on the sheet, and picking a range for a Format pane field
     pub ref_boxes: Vec<RefBox>,
@@ -199,9 +274,13 @@ pub struct App {
     pub settings: settings::Settings,
     pub settings_before: Option<settings::Settings>,
     pub qat_edit: Vec<String>,
+    /// The right-click menu's lines while they're being chosen.
+    pub menu_edit: menu_tools::Lines,
     pub pbp_hits: Vec<breaks::PbpHit>,
     /// a file being opened or saved in the background
     pub job: Option<jobs::Job>,
+    /// A long recalculation running in the background.
+    pub calc: Option<calc::CalcJob>,
     /// what to do once the save in progress has finished (close, exit, open)
     pub after_save: Option<Pending>,
     pub saving_was_dirty: bool,
@@ -222,7 +301,6 @@ pub struct App {
 
 #[derive(Default, Clone)]
 pub struct TcState {
-    pub step: i32,
     pub breaks: Vec<usize>,
     pub formats: Vec<tabula::ops::ColFmt>,
     pub sel_col: usize,
@@ -233,14 +311,19 @@ pub struct Models {
     pub cells: [Rc<VecModel<crate::CellVM>>; 4],
     pub vl: [Rc<VecModel<crate::LineVM>>; 4],
     pub hl: [Rc<VecModel<crate::LineVM>>; 4],
+    pub borders: [Rc<VecModel<crate::BorderVM>>; 4],
     pub colh_f: Rc<VecModel<crate::HeaderVM>>,
     pub colh_s: Rc<VecModel<crate::HeaderVM>>,
     pub rowh_f: Rc<VecModel<crate::HeaderVM>>,
     pub rowh_s: Rc<VecModel<crate::HeaderVM>>,
     pub charts_s: Rc<VecModel<crate::ChartVM>>,
     pub charts_f: Rc<VecModel<crate::ChartVM>>,
+    pub slicers_s: Rc<VecModel<crate::SlicerVM>>,
+    pub slicers_f: Rc<VecModel<crate::SlicerVM>>,
     pub pf_fields: Rc<VecModel<crate::PivotFieldVM>>,
     pub tabs: Rc<VecModel<crate::TabVM>>,
+    pub unused: Rc<VecModel<crate::BloatVM>>,
+    pub fixes: Rc<VecModel<crate::FixVM>>,
 }
 
 
@@ -250,13 +333,18 @@ impl App {
             cells: std::array::from_fn(|_| Rc::new(VecModel::default())),
             vl: std::array::from_fn(|_| Rc::new(VecModel::default())),
             hl: std::array::from_fn(|_| Rc::new(VecModel::default())),
+            borders: std::array::from_fn(|_| Rc::new(VecModel::default())),
             colh_f: Rc::new(VecModel::default()),
             colh_s: Rc::new(VecModel::default()),
             rowh_f: Rc::new(VecModel::default()),
             rowh_s: Rc::new(VecModel::default()),
             charts_s: Rc::new(VecModel::default()),
             tabs: Rc::new(VecModel::default()),
+            unused: Rc::new(VecModel::default()),
+            fixes: Rc::new(VecModel::default()),
             charts_f: Rc::new(VecModel::default()),
+            slicers_s: Rc::new(VecModel::default()),
+            slicers_f: Rc::new(VecModel::default()),
             pf_fields: Rc::new(VecModel::default()),
         };
         {
@@ -272,10 +360,10 @@ impl App {
             st.set_charts_s(ModelRc::from(models.charts_s.clone()));
             st.set_tabs(ModelRc::from(models.tabs.clone()));
             st.set_charts_f(ModelRc::from(models.charts_f.clone()));
+            st.set_slicers_s(ModelRc::from(models.slicers_s.clone()));
+            st.set_slicers_f(ModelRc::from(models.slicers_f.clone()));
             st.set_pf_fields(ModelRc::from(models.pf_fields.clone()));
         }
-        let mut fn_all: Vec<String> = tabula::formula::functions::FUNCTION_NAMES.iter().map(|s| s.to_string()).collect();
-        fn_all.sort();
         App {
             wb,
             ui: ui.as_weak(),
@@ -295,8 +383,30 @@ impl App {
             show_formulas: false,
             painter: None,
             last_border: "bottom".into(),
+            style_edit: None,
+            fc_for_style: false,
+            fc_for_rule: false,
+            cf_edit: Default::default(),
+            cf_work: Default::default(),
+            cf_quick: String::new(),
+            hints: Default::default(),
+            flash: None,
+            flash_no: None,
+            tracker: None,
+            err_help: None,
+            err_closed: None,
+            tabs_sel: Default::default(),
+            tabs_count: 0,
+            fd_export: None,
+            move_to: vec![],
+            published: String::new(),
+            fd_merge: false,
+            fd_import: None,
+            importing: None,
+            unused: vec![],
+            fixing: Default::default(),
             last_fill: Some(0xFFFF00),
-            last_font_color: 0xC00000,
+            last_font_color: 0xFF0000,
             last_action: None,
             pending: None,
             recent: load_recent(),
@@ -304,21 +414,23 @@ impl App {
             show_outline: true,
             filter_col: 0,
             filter_items: vec![],
+            filter_row: 0,
+            table_style: None,
+            name_edit: (None, false),
+            filter_was: vec![],
             sort_region: Range::cell(0, 0),
             sort_levels: vec![],
             dd_region: Range::cell(0, 0),
             dd_checked: vec![],
             input_purpose: String::new(),
             tab_menu_index: 0,
-            fn_all,
-            ps_after: None,
             ghost: None,
             sel_box: None,
             handle_at: None,
             confirm: None,
+            lossy_ok: None,
             pending_move: None,
             tc_pending: None,
-            wheel_acc: (0.0, 0.0),
             models,
             tc: TcState::default(),
             sheet_list: vec![],
@@ -329,6 +441,7 @@ impl App {
             fd_then_pending: false,
             fd_pending_path: None,
             sel_chart: None,
+            slicer_ui: Default::default(),
             adding_area: false,
             chart_el: None,
             fmt_pane: false,
@@ -336,6 +449,14 @@ impl App {
             fmt_error: String::new(),
             note_edit: None,
             note_hover: None,
+            guard_due: false,
+            asking: Default::default(),
+            fd_new_password: None,
+            unsaved_since: None,
+            autosave_told: false,
+            autosaving: false,
+            file_time: None,
+            link_press: None,
             show_all_notes: false,
             ref_boxes: vec![],
             ref_pick: None,
@@ -351,8 +472,10 @@ impl App {
             settings: settings::Settings::load(),
             settings_before: None,
             qat_edit: Vec::new(),
+            menu_edit: Default::default(),
             pbp_hits: Vec::new(),
             job: None,
+            calc: None,
             after_save: None,
             saving_was_dirty: false,
             select_data: None,
@@ -370,10 +493,6 @@ impl App {
 
     pub fn ui(&self) -> AppWindow {
         self.ui.upgrade().expect("window")
-    }
-
-    pub fn sheet_idx(&self) -> usize {
-        self.wb.active
     }
 
     pub fn sel(&self) -> Range {
@@ -415,13 +534,19 @@ impl App {
         }
         self.redo.clear();
         self.wb.dirty = true;
+        self.guard_due = true;
     }
 
     pub fn undo(&mut self) {
         self.rev += 1;
         if let Some(prev) = self.undo.pop() {
-            let cur = std::mem::replace(&mut self.wb, prev);
+            let mut cur = std::mem::replace(&mut self.wb, prev);
+            carry_calc(&mut cur, &mut self.wb);
+            tabula::trace::Tracked::carry(&cur, &mut self.wb);
             let (path, active) = (cur.path.clone(), cur.active);
+            // (the file's password isn't part of what's undone)
+            self.wb.password = cur.password.clone();
+            self.guard_due = false;
             self.redo.push(cur);
             self.wb.path = path;
             self.wb.active = active.min(self.wb.sheets.len() - 1);
@@ -433,8 +558,12 @@ impl App {
     pub fn redo(&mut self) {
         self.rev += 1;
         if let Some(next) = self.redo.pop() {
-            let cur = std::mem::replace(&mut self.wb, next);
+            let mut cur = std::mem::replace(&mut self.wb, next);
+            carry_calc(&mut cur, &mut self.wb);
+            tabula::trace::Tracked::carry(&cur, &mut self.wb);
             let path = cur.path.clone();
+            self.wb.password = cur.password.clone();
+            self.guard_due = false;
             self.undo.push(cur);
             self.wb.path = path;
             self.wb.active = self.wb.active.min(self.wb.sheets.len() - 1);
@@ -456,6 +585,9 @@ impl App {
 
     pub fn select_cell(&mut self, r: u32, c: u32) {
         let (r, c) = (r.min(MAX_ROWS - 1), c.min(MAX_COLS - 1));
+        if !tabula::protect::selectable(&self.wb, self.wb.active, r, c) {
+            return;
+        }
         // expand to merge
         if let Some(m) = self.wb.sheet().merge_at(r, c) {
             self.set_selection((m.r1, m.c1), (m.r2, m.c2), (m.r1, m.c1));
@@ -547,7 +679,12 @@ impl App {
 
     /// Push everything to the UI.
     pub fn refresh(&mut self) {
+        if self.guard_due && self.drag == Drag::None {
+            self.guard();
+            self.guard_due = false;
+        }
         let t = std::time::Instant::now();
+        self.settle_tracker();
         self.render_grid();
         let tg = t.elapsed();
         self.render_chrome();
@@ -576,6 +713,7 @@ impl App {
             self.ensure_tab_visible();
         }
         self.render_objects_chrome();
+        self.show_tracker();
         let ui = self.ui();
         let st = ui.global::<State>();
         let si = self.wb.active;
@@ -587,7 +725,7 @@ impl App {
             .skip(self.tab_first)
             .map(|i| {
                 let s = &self.wb.sheets[i];
-                crate::TabVM { name: s.name.clone().into(), active: i == si, color: rgb(s.tab_color.unwrap_or(0)), has_color: s.tab_color.is_some(), index: i as i32, text_color: rgb(s.tab_color.map(settings::contrast_text).unwrap_or(0)) }
+                crate::TabVM { name: s.name.clone().into(), active: i == si, selected: self.tab_selected(i), color: rgb(s.tab_color.unwrap_or(0)), has_color: s.tab_color.is_some(), index: i as i32, text_color: rgb(s.tab_color.map(settings::contrast_text).unwrap_or(0)) }
             })
             .collect();
         // updated in place, so a tab isn't rebuilt between the two clicks of a double-click
@@ -595,8 +733,13 @@ impl App {
         st.set_title(self.file_title().into());
         st.set_can_undo(!self.undo.is_empty());
         st.set_manual_calc(self.wb.manual_calc);
-        st.set_calc_pending(self.wb.manual_calc && self.wb.calc_pending);
+        st.set_calc_pending((self.wb.manual_calc || self.wb.calc_interrupted) && self.wb.calc_pending);
         st.set_show_all_notes(self.show_all_notes);
+        st.set_sheet_protected(sh.protected());
+        st.set_book_protected(self.wb.protection.is_some());
+        st.set_has_password(self.wb.password.is_some());
+        st.set_autosave_on(self.settings.autosave != 0);
+        st.set_autosave_minutes(if self.settings.autosave_last == 2 { self.settings.autosave_own } else { self.settings.autosave_every } as i32);
         st.set_has_note(sh.comments.contains_key(&sh.cursor));
         st.set_pl_gridlines(sh.page.gridlines);
         st.set_pl_headings(sh.page.headings);
@@ -607,13 +750,20 @@ impl App {
         let name = if self.drag == Drag::Cells && (sel.rows() > 1 || sel.cols() > 1) {
             format!("{}R x {}C", sel.rows(), sel.cols())
         } else {
-            tabula::address::CellRef::new(cr, cc).to_a1()
+            tabula::names::name_of(&self.wb, si, sel).map(|n| n.to_string()).unwrap_or_else(|| tabula::address::CellRef::new(cr, cc).to_a1())
         };
         st.set_name_box(name.into());
         if self.edit.is_none() {
             let mut input = self.wb.input_text(si, cr, cc);
             if input.is_empty() && sh.is_spill_target(cr, cc) {
                 input = self.spill_anchor_formula(cr, cc).unwrap_or_default();
+            }
+            if tabula::protect::formula_hidden(&self.wb, si, cr, cc) {
+                input.clear();
+            }
+            // (a report's labels aren't typed, so need no apostrophe to stay text)
+            if input.starts_with('\'') && self.active_pivot().is_some() {
+                input.remove(0);
             }
             st.set_edit_text(input.clone().into());
             st.set_formula_text(input.into());
@@ -642,7 +792,7 @@ impl App {
         st.set_is_wrap(style.wrap);
         st.set_is_merged(sh.merge_at(cr, cc).is_some());
         st.set_numfmt_name(numfmt_name(&style.num_fmt).into());
-        st.set_filter_on(sh.autofilter.is_some());
+        st.set_filter_on(sh.table_at(cr, cc).map(|t| t.filter.is_some()).unwrap_or(sh.autofilter.is_some()));
         st.set_show_formulas(self.show_formulas);
         st.set_show_gridlines(sh.show_gridlines);
         st.set_painter_on(self.painter.is_some());
@@ -670,6 +820,9 @@ impl App {
             if self.wb.iterate {
                 status.push_str("  (iterative calculation is on)");
             }
+        }
+        if let Some(k) = self.kept_pivot().filter(|_| status.is_empty()) {
+            status = format!("'{}' is shown as Excel saved it (Alt+F5 says why)", k.name);
         }
         if self.marquee && status.is_empty() {
             status = "Select destination and press ENTER or choose Paste".into();
@@ -745,7 +898,20 @@ impl App {
     }
 
     pub fn set_dialog(&self, name: &str) {
+        if name == "message" {
+            // tall enough for the text, at about 62 letters to a line
+            let ui = self.ui();
+            let d = ui.global::<Dlg>();
+            let lines: usize = d.get_msg_text().split('\n').map(|l| l.chars().count().div_ceil(62).max(1)).sum();
+            d.set_msg_height((110.0 + lines as f32 * 17.0).clamp(200.0, 560.0));
+        }
+        let other = self.ui().global::<State>().get_dialog() != name;
         self.ui().global::<State>().set_dialog(name.into());
+        // keys go to the grid again, which also has those of a message, and of the windows that
+        // open from another one without putting the cursor in a box of their own
+        if name.is_empty() || name == "message" || (other && matches!(name, "format-cells" | "cond-format" | "cond-manage")) {
+            self.focus_grid();
+        }
     }
 
     pub fn message(&mut self, title: &str, text: &str) {
@@ -785,6 +951,10 @@ impl App {
     pub fn focus_grid(&self) {
         let __ui = self.ui();
         let st = __ui.global::<State>();
+        if st.get_dialog() == "password" {
+            // its box is where typing goes
+            return;
+        }
         st.set_grid_focus_serial(st.get_grid_focus_serial() + 1);
     }
 
@@ -855,4 +1025,27 @@ fn save_recent(v: &[String]) {
     let d = config_dir();
     let _ = std::fs::create_dir_all(&d);
     let _ = std::fs::write(d.join("recent"), v.join("\n"));
+}
+
+/// Hands the dependency graph from the workbook being left (on undo or redo) to the one taking
+/// its place, logging the cells that differ as changed. The next recalculation then only syncs
+/// those, instead of rebuilding the graph for the whole workbook (seconds on a large model).
+fn carry_calc(from: &mut Workbook, to: &mut Workbook) {
+    if from.deps.0.is_none() || from.sheets.len() != to.sheets.len() || from.sheets.iter().zip(&to.sheets).any(|(a, b)| a.name != b.name) {
+        return;
+    }
+    let mut diffs = Vec::with_capacity(to.sheets.len());
+    for (a, b) in from.sheets.iter().zip(&to.sheets) {
+        match b.cells.differences(&a.cells, 200_000) {
+            Some(d) => diffs.push(d),
+            None => return,
+        }
+    }
+    for (s, d) in to.sheets.iter_mut().zip(diffs) {
+        for k in d {
+            s.cells.mark_changed(k);
+        }
+    }
+    to.deps = std::mem::take(&mut from.deps);
+    to.calc_interrupted |= from.calc_interrupted;
 }

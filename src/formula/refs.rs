@@ -116,7 +116,7 @@ pub fn adjust_insert_delete(f: &str, own_sheet: &str, target: &str, axis: Axis, 
 }
 
 pub fn rename_sheet(f: &str, old: &str, new: &str) -> String {
-    rewrite_refs(f, |r| {
+    let f = rewrite_refs(f, |r| {
         let mut n = r.clone();
         if let Some(s) = &r.sheet {
             if s.eq_ignore_ascii_case(old) {
@@ -124,6 +124,14 @@ pub fn rename_sheet(f: &str, old: &str, new: &str) -> String {
             }
         }
         n
+    });
+    // names that belong to the sheet
+    if !f.contains('!') {
+        return f;
+    }
+    super::parser::rewrite_names(&f, |n| {
+        let (s, name) = crate::names::split(n);
+        s.filter(|s| s.eq_ignore_ascii_case(old)).map(|_| format!("{}!{}", super::parser::quote_sheet(new), name))
     })
 }
 

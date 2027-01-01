@@ -147,14 +147,14 @@ pub fn write_charts(ws: &mut xw::Worksheet, sh: &Sheet, wb: &Workbook, si_sheet:
                 let mc = xw::Color::RGB(fill_of(ch, si));
                 let mut ln = xw::ChartLine::new();
                 ln.set_color(lc).set_width(width.unwrap_or(2.25));
-                if ch.kind == ChartKind::Scatter {
+                if ch.kind == ChartKind::Scatter && !s.fmt.joined {
                     ln.set_hidden(true);
                 }
                 ser.set_format(xw::ChartFormat::new().set_line(&ln));
                 if s.fmt.smooth == Some(true) {
                     ser.set_smooth(true);
                 }
-                if ch.kind == ChartKind::Scatter || s.fmt.markers.unwrap_or(ch.markers) {
+                if (ch.kind == ChartKind::Scatter && !s.fmt.joined) || s.fmt.markers.unwrap_or(ch.markers) {
                     ser.set_marker(xw::ChartMarker::new().set_type(xw::ChartMarkerType::Circle).set_size(5).set_format(xw::ChartFormat::new().set_solid_fill(xw::ChartSolidFill::new().set_color(mc)).set_line(xw::ChartLine::new().set_color(lc))));
                 } else {
                     ser.set_marker(xw::ChartMarker::new().set_none());
@@ -289,13 +289,67 @@ pub(crate) fn read_part(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> O
     Some(s)
 }
 
+/// Some programs (openpyxl among them) write <chart> where Excel writes <c:chart>; this gives
+/// elements the prefix Excel uses.
+pub(super) fn prefixed(xml: String, prefix: &str, ns: &str) -> String {
+    let own = format!(" xmlns=\"http://schemas.openxmlformats.org/{}\"", ns);
+    // (only when the whole part is written so)
+    let root = xml.find(&own).filter(|i| xml[..*i].matches('<').count() <= 2);
+    if root.is_none() {
+        return xml;
+    }
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"<(/?)(\w+)([\s/>])").unwrap());
+    let xml = xml.replacen(&own, &own.replacen("xmlns=", &format!("xmlns:{}=", prefix), 1), 1);
+    TAG.replace_all(&xml, format!("<${{1}}{}:${{2}}${{3}}", prefix)).into_owned()
+}
+
 pub(crate) fn unxml(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    // characters by number, such as &#10; for a new line
+    static NUM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"&#(?:x([0-9A-Fa-f]{1,6})|([0-9]{1,7}));").unwrap());
+    let s = &NUM.replace_all(s, |c: &regex::Captures| {
+        let n = match (c.get(1), c.get(2)) {
+            (Some(h), _) => u32::from_str_radix(h.as_str(), 16).ok(),
+            (_, Some(d)) => d.as_str().parse().ok(),
+            _ => None,
+        };
+        match n.and_then(char::from_u32) {
+            // (so that it isn't taken for the start of another one)
+            Some('&') => "&amp;".to_string(),
+            Some(ch) => ch.to_string(),
+            None => c[0].to_string(),
+        }
+    });
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
+/// A compiled pattern, built once per thread for each pattern text.
+pub(crate) fn cached_re(p: &str) -> Result<regex::Regex, regex::Error> {
+    thread_local! {
+        static RES: std::cell::RefCell<HashMap<String, regex::Regex>> = std::cell::RefCell::new(HashMap::new());
+    }
+    RES.with(|m| {
+        if let Some(r) = m.borrow().get(p) {
+            return Ok(r.clone());
+        }
+        let r = regex::Regex::new(p)?;
+        m.borrow_mut().insert(p.to_string(), r.clone());
+        Ok(r)
+    })
+}
+
 pub(crate) fn attr(tag: &str, a: &str) -> Option<String> {
-    let re = regex::Regex::new(&format!(r#"(?:^|\s)(?:\w+:)?{}="([^"]*)""#, regex::escape(a))).unwrap();
-    re.captures(tag).map(|c| unxml(&c[1]))
+    // the pattern for each attribute name is built once (building one costs far more than using it)
+    thread_local! {
+        static RES: std::cell::RefCell<HashMap<String, regex::Regex>> = std::cell::RefCell::new(HashMap::new());
+    }
+    RES.with(|m| {
+        let mut m = m.borrow_mut();
+        let re = m.entry(a.to_string()).or_insert_with(|| regex::Regex::new(&format!(r#"(?:^|\s)(?:\w+:)?{}="([^"]*)""#, regex::escape(a))).unwrap());
+        re.captures(tag).map(|c| unxml(&c[1]))
+    })
 }
 
 /// Resolve a relationship target relative to the part that owns it.
@@ -474,6 +528,42 @@ fn axis_fmt(ax: &str) -> AxisFmt {
     f
 }
 
+/// Leaves out of a chart just read what's only the automatic look, spelt out.
+pub(super) fn settle(ch: &mut Chart) {
+    let (kind, style) = (ch.kind, ch.style);
+    // colours that match the automatic ones aren't overrides
+    for i in 0..ch.series.len() {
+        let auto = crate::chart::series_color(ch.style, i);
+        let f = &mut ch.series[i].fmt;
+        if ch.kind.is_round() {
+            if f.fill == Some(auto) {
+                f.fill = None;
+            }
+            f.points.retain(|(j, c)| *c != crate::chart::series_color(style, *j));
+        } else {
+            if f.fill == Some(auto) {
+                f.fill = None;
+            }
+            if matches!(kind, ChartKind::Line | ChartKind::Scatter) && f.line == Some(auto) {
+                f.line = None;
+            }
+            if matches!(kind, ChartKind::Line | ChartKind::Scatter) && f.width.map(|w| (w - 2.25).abs() < 0.01).unwrap_or(false) {
+                f.width = None;
+            }
+        }
+    }
+    // labels switched on for every series are the chart-level setting
+    if !ch.series.is_empty() && ch.series.iter().all(|s| s.fmt.labels.is_some()) {
+        let all = ch.series[0].fmt.labels.unwrap_or(false);
+        if ch.series.iter().all(|s| s.fmt.labels == Some(all)) {
+            ch.data_labels = all;
+            for s in ch.series.iter_mut() {
+                s.fmt.labels = None;
+            }
+        }
+    }
+}
+
 fn parse_chart(xml: &str) -> Option<Chart> {
     // error bars and trendlines have their own <c:val>, not the series values
     let cleaned = regex::Regex::new(r"(?s)<c:(errBars|trendline)>.*?</c:(?:errBars|trendline)>").unwrap().replace_all(xml, "");
@@ -500,7 +590,6 @@ fn parse_chart(xml: &str) -> Option<Chart> {
     ];
     // first chart type in the plot area (combo charts keep the first type)
     let (tag, mut kind, body) = kinds.iter().filter_map(|(t, k)| plot.find(&format!("<{}", t)).map(|p| (p, *t, *k))).min_by_key(|x| x.0).and_then(|(_, t, k)| elements(plot, t).into_iter().next().map(|b| (t, k, b)))?;
-    let _ = tag;
     let mut ch = Chart { kind, ..Default::default() };
     if kind == ChartKind::Column && val_of(body, "c:barDir").as_deref() == Some("bar") {
         kind = ChartKind::Bar;
@@ -527,10 +616,11 @@ fn parse_chart(xml: &str) -> Option<Chart> {
             }
         }
         // the series' own formatting (only values that differ from the automatic ones)
-        let mut fmt = crate::chart::SeriesFmt::default();
+        let mut fmt = crate::chart::SeriesFmt { joined: kind == ChartKind::Scatter && !tag.contains("bubble") && !matches!(val_of(body, "c:scatterStyle").as_deref(), Some("marker" | "none")), ..Default::default() };
         let own = strip(ser, &["c:dPt", "c:marker", "c:dLbls", "c:tx", "c:cat", "c:val", "c:xVal", "c:yVal", "c:trendline", "c:errBars"]);
         if let Some(sp) = elements(&own, "c:spPr").into_iter().next() {
-            let (lc, lw, _) = sppr_line(sp);
+            let (lc, lw, none) = sppr_line(sp);
+            fmt.joined &= !none;
             if matches!(kind, ChartKind::Line | ChartKind::Scatter) {
                 fmt.line = lc;
             } else {
@@ -568,37 +658,7 @@ fn parse_chart(xml: &str) -> Option<Chart> {
         }
         ch.series.push(Series { name_ref, name_text, cats, vals, fmt });
     }
-    // colours that match the automatic ones aren't overrides
-    for i in 0..ch.series.len() {
-        let auto = crate::chart::series_color(ch.style, i);
-        let f = &mut ch.series[i].fmt;
-        if ch.kind.is_round() {
-            if f.fill == Some(auto) {
-                f.fill = None;
-            }
-            f.points.retain(|(j, c)| *c != crate::chart::series_color(0, *j));
-        } else {
-            if f.fill == Some(auto) {
-                f.fill = None;
-            }
-            if matches!(kind, ChartKind::Line | ChartKind::Scatter) && f.line == Some(auto) {
-                f.line = None;
-            }
-            if matches!(kind, ChartKind::Line | ChartKind::Scatter) && f.width.map(|w| (w - 2.25).abs() < 0.01).unwrap_or(false) {
-                f.width = None;
-            }
-        }
-    }
-    // labels switched on for every series are the chart-level setting
-    if !ch.series.is_empty() && ch.series.iter().all(|s| s.fmt.labels.is_some()) {
-        let all = ch.series[0].fmt.labels.unwrap_or(false);
-        if ch.series.iter().all(|s| s.fmt.labels == Some(all)) {
-            ch.data_labels = all;
-            for s in ch.series.iter_mut() {
-                s.fmt.labels = None;
-            }
-        }
-    }
+    settle(&mut ch);
     if elements(&strip(body, &["c:ser"]), "c:dLbls").iter().any(|d| val_of(d, "c:showVal").as_deref() == Some("1") || val_of(d, "c:showPercent").as_deref() == Some("1")) {
         ch.data_labels = true;
     }
@@ -692,13 +752,49 @@ struct Anchor {
     ext: Option<(f64, f64)>,
 }
 
-fn parse_marker(s: &str) -> Option<(u32, u32, f64, f64)> {
+pub(super) fn parse_marker(s: &str) -> Option<(u32, u32, f64, f64)> {
     let num = |t: &str| -> Option<f64> { between(s, &format!("<xdr:{}>", t), &format!("</xdr:{}>", t)).and_then(|v| v.trim().parse().ok()) };
     Some((num("col")? as u32, num("row")? as u32, num("colOff").unwrap_or(0.0) / EMU_PER_PX, num("rowOff").unwrap_or(0.0) / EMU_PER_PX))
 }
 
 /// Read every chart in an XLSX file and attach them to the matching sheets. Charts whose
 /// size is given by a cell span use the sheet's column widths and row heights.
+/// The name a chart takes its data from, as formulas on its sheet would write it, and its cells.
+pub(super) fn name_in(wb: &Workbook, si: usize, f: &str) -> Option<(String, DataRef)> {
+    let f = f.trim().trim_start_matches('=');
+    if DataRef::parse(f).is_some() || f.contains(['(', ',', ':']) {
+        return None;
+    }
+    let (on, name) = crate::names::split(f);
+    // anything else in front is the workbook
+    let on = on.and_then(|s| wb.sheet_index(&s));
+    let (scope, _) = crate::names::find(wb, on.unwrap_or(si), name)?;
+    let text = match scope {
+        Some(s) => format!("{}!{}", crate::formula::parser::quote_sheet(&wb.sheets[s].name), name),
+        None => name.to_string(),
+    };
+    let r = crate::names::cells_now(wb, si, &text)?;
+    Some((text, r))
+}
+
+static F: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"<c:f>([^<]*)</c:f>").unwrap());
+
+/// Puts the names a chart uses back in place of their cells.
+fn put_names(xml: String, ch: &Chart) -> String {
+    if ch.named.is_empty() {
+        return xml;
+    }
+    F.replace_all(&xml, |c: &regex::Captures| {
+        let r = DataRef::parse(&unxml(&c[1]));
+        match ch.named.iter().find(|n| Some(&n.1) == r.as_ref()) {
+            Some((n, _)) if n.contains('!') => format!("<c:f>{}</c:f>", esc_xml(n)),
+            Some((n, _)) => format!("<c:f>[0]!{}</c:f>", esc_xml(n)),
+            None => c[0].to_string(),
+        }
+    })
+    .into_owned()
+}
+
 pub fn read_charts(path: &Path, wb: &mut Workbook) {
     let Ok(f) = std::fs::File::open(path) else { return };
     let Ok(mut z) = zip::ZipArchive::new(f) else { return };
@@ -729,7 +825,7 @@ pub fn read_charts(path: &Path, wb: &mut Workbook) {
             if !ty.ends_with("/drawing") {
                 continue;
             }
-            let Some(dxml) = read_part(&mut z, dpart) else { continue };
+            let Some(dxml) = read_part(&mut z, dpart).map(|x| prefixed(x, "xdr", "drawingml/2006/spreadsheetDrawing")) else { continue };
             let drels = rels_of(&mut z, dpart);
             let mut anchors = vec![];
             for body in elements(&dxml, "xdr:absoluteAnchor") {
@@ -774,8 +870,26 @@ pub fn read_charts(path: &Path, wb: &mut Workbook) {
             let Some(si) = wb.sheet_index(&name) else { continue };
             for (a, rid) in anchors {
                 let Some((cpart, _)) = drels.get(&rid).cloned() else { continue };
-                let Some(cxml) = read_part(&mut z, &cpart) else { continue };
+                let Some(cxml) = read_part(&mut z, &cpart).map(|x| prefixed(x, "c", "drawingml/2006/chart")) else { continue };
+                // names in place of cells, such as [0]!Sales
+                let mut named = vec![];
+                let cxml = if wb.names.is_empty() && wb.sheets.iter().all(|s| s.names.is_empty()) {
+                    cxml
+                } else {
+                    F.replace_all(&cxml, |c: &regex::Captures| match name_in(wb, si, &unxml(&c[1])) {
+                        Some((n, r)) => {
+                            let f = format!("<c:f>{}</c:f>", esc_xml(&r.to_formula()));
+                            if !named.iter().any(|x: &(String, DataRef)| x.0 == n) {
+                                named.push((n, r));
+                            }
+                            f
+                        }
+                        None => c[0].to_string(),
+                    })
+                    .into_owned()
+                };
                 let Some(mut ch) = parse_chart(&cxml) else { continue };
+                ch.named = named;
                 let sh = &wb.sheets[si];
                 ch.col = a.from.0;
                 ch.row = a.from.1;
@@ -795,7 +909,7 @@ pub fn read_charts(path: &Path, wb: &mut Workbook) {
                 // an automatic title shows the single series' name
                 if ch.title.is_empty() && ch.show_title {
                     let d = crate::chart::resolve(wb, &ch);
-                    if d.len() == 1 || ch.kind.is_round() {
+                    if d.len() == 1 || ch.kind.is_round() && !d.is_empty() {
                         ch.title = d[0].name.clone();
                         ch.auto_title = true;
                     } else {
@@ -820,7 +934,7 @@ pub fn read_charts(path: &Path, wb: &mut Workbook) {
 }
 
 /// Reconstruct the block of cells a chart's series came from, if they form one rectangle.
-fn infer_source(ch: &Chart) -> Option<DataRef> {
+pub(super) fn infer_source(ch: &Chart) -> Option<DataRef> {
     let mut sheet: Option<String> = None;
     let mut bb: Option<Range> = None;
     for s in &ch.series {
@@ -1066,9 +1180,32 @@ fn patch_refs(xml: &str, ch: &Chart) -> String {
     out
 }
 
+/// A PivotChart names its PivotTable (`[Book.xlsx]Sheet!PivotTable1`). One that isn't in the
+/// file any more leaves an ordinary chart of the same cells.
+fn pivot_source(xml: String, pivots: &[(String, String)]) -> String {
+    let re = cached_re(r"(?s)<c:pivotSource>.*?<c:name>(.*?)</c:name>.*?</c:pivotSource>").unwrap();
+    let Some(c) = re.captures(&xml) else { return xml };
+    let full = unxml(&c[1]);
+    let at = full.rfind(']').map_or(0, |i| i + 1);
+    let (sheet, name) = full[at..].rsplit_once('!').unwrap_or(("", &full[at..]));
+    let sheet = sheet.trim_matches('\'');
+    if pivots.iter().any(|p| p.0.eq_ignore_ascii_case(sheet) && p.1.eq_ignore_ascii_case(name)) {
+        return xml;
+    }
+    let mut same = pivots.iter().filter(|p| p.1.eq_ignore_ascii_case(name));
+    match (same.next(), same.next()) {
+        // its sheet has been renamed
+        (Some(p), None) => xml.replacen(&format!("<c:name>{}</c:name>", &c[1]), &format!("<c:name>{}</c:name>", esc_xml(&format!("{}{}!{}", &full[..at], p.0, p.1))), 1),
+        _ => {
+            let bare = re.replace(&xml, "").to_string();
+            cached_re(r"(?s)<c:pivotFmts>.*?</c:pivotFmts>").unwrap().replace(&bare, "").to_string()
+        }
+    }
+}
+
 /// After saving: put back charts from Excel that weren't changed in Tabula, and refresh the
 /// cached data in every chart.
-pub fn post_charts(path: &Path, wb: &Workbook, plan: &ChartPlan) -> Result<(), String> {
+pub fn post_charts(path: &Path, wb: &Workbook, plan: &ChartPlan, pivots: &[(String, String)]) -> Result<(), String> {
     if plan.written.is_empty() {
         return Ok(());
     }
@@ -1130,7 +1267,7 @@ pub fn post_charts(path: &Path, wb: &Workbook, plan: &ChartPlan) -> Result<(), S
             }
             _ => add_smooth_off(&String::from_utf8_lossy(&files[pi].1)),
         };
-        files[pi].1 = refresh_caches(&xml, wb).into_bytes();
+        files[pi].1 = put_names(refresh_caches(&pivot_source(xml, pivots), wb), ch).into_bytes();
     }
     if !overrides.is_empty() {
         if let Some(ci) = get(&files, "[Content_Types].xml") {
@@ -1152,4 +1289,16 @@ pub fn post_charts(path: &Path, wb: &Workbook, plan: &ChartPlan) -> Result<(), S
         zw.finish().map_err(|e| e.to_string())?;
     }
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pivot_charts_keep_a_table_that_is_there() {
+        let x = "<c:chartSpace><c:pivotSource><c:name>[Book 1.xlsx]Old &amp; new!PivotTable1</c:name><c:fmtId val=\"0\"/></c:pivotSource><c:chart><c:pivotFmts><c:pivotFmt/></c:pivotFmts></c:chart></c:chartSpace>".to_string();
+        let on = |s: &str, n: &str| vec![(s.to_string(), n.to_string())];
+        assert_eq!(super::pivot_source(x.clone(), &on("Old & new", "PivotTable1")), x);
+        assert!(super::pivot_source(x.clone(), &on("Newer", "PivotTable1")).contains("<c:name>[Book 1.xlsx]Newer!PivotTable1</c:name>"));
+        assert_eq!(super::pivot_source(x, &on("Newer", "Other")), "<c:chartSpace><c:chart></c:chart></c:chartSpace>");
+    }
 }

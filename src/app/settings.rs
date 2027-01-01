@@ -32,9 +32,15 @@ pub const ACCENTS: [(&str, u32); 10] = [
     ("Graphite", 0x3C3C3C),
 ];
 
+/// Fonts for the ribbon, menus and dialogs: what each is called in Options, and its family.
+/// The first is Tabula's own. (All are built in: see the top of ui/app.slint.)
+pub const FONTS: [(&str, &str); 2] = [("Inter (Default)", "Inter"), ("IBM Plex Sans", "IBM Plex Sans")];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: ThemeMode,
+    /// Which of `FONTS` the interface is in.
+    pub font: usize,
     /// None: use the desktop's accent colour (falls back to Tabula violet).
     pub accent: Option<u32>,
     /// Title bar in the accent colour (true) or neutral (false).
@@ -45,6 +51,8 @@ pub struct Settings {
     pub light_sheet_in_dark: bool,
     /// Quick Access Toolbar commands, in order.
     pub qat: Vec<String>,
+    /// The lines of buttons at the top of the right-click menu.
+    pub menu_tools: super::menu_tools::Lines,
     /// Open maximised (true), or at the size and position Tabula had when it was last closed.
     pub start_maximised: bool,
     /// The window when Tabula was last closed.
@@ -55,6 +63,32 @@ pub struct Settings {
     pub format_above: u8,
     /// Rows of text the formula bar shows (1 to 10).
     pub fbar_rows: u8,
+    /// New spreadsheets have their cells aligned to the top rather than the bottom.
+    pub new_top: bool,
+    /// Saving by itself: 0 off, 1 at one of the set intervals, 2 at the interval chosen by the user.
+    pub autosave: u8,
+    /// Which of the two (1 or 2) the switch in the title bar turns on: the last one used.
+    pub autosave_last: u8,
+    /// The set interval and the user's own, in minutes.
+    pub autosave_every: u32,
+    pub autosave_own: u32,
+    /// Colour palettes always show the extended colours (More Colours) underneath.
+    pub more_colours: bool,
+    /// The prompt and list of functions while a formula is typed.
+    pub formula_help: bool,
+    /// Offer Flash Fill while typing.
+    pub flash_fill: bool,
+    /// Explain an error when its cell is selected.
+    pub error_help: bool,
+    /// The tracker goes to each step on the sheet by itself.
+    pub track_follow: bool,
+    /// Focus Cell: the selected cell's row and column are highlighted, always or with Find.
+    pub focus_cell: bool,
+    pub focus_find: bool,
+    /// Which of `datatools::FOCUS`.
+    pub focus_colour: usize,
+    /// Automatic conversions that are stopped, a bit for each of `convert::KINDS`.
+    pub stopped: u32,
 }
 
 /// The main window's place on screen (physical pixels), kept between sessions.
@@ -69,7 +103,7 @@ pub struct WindowGeom {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: ThemeMode::System, accent: Some(ACCENTS[0].1), accent_title: true, gridlines: None, light_sheet_in_dark: false, qat: super::qat::QAT_DEFAULT.iter().map(|s| s.to_string()).collect(), start_maximised: false, window: None, format_above: 0, fbar_rows: 1 }
+        Settings { theme: ThemeMode::System, font: 0, accent: Some(ACCENTS[0].1), accent_title: true, gridlines: None, light_sheet_in_dark: false, menu_tools: super::menu_tools::default_lines(), qat: super::qat::QAT_DEFAULT.iter().map(|s| s.to_string()).collect(), start_maximised: false, window: None, format_above: 0, fbar_rows: 1, new_top: false, autosave: 0, autosave_last: 1, autosave_every: 5, autosave_own: 3, more_colours: false, formula_help: true, flash_fill: true, error_help: true, track_follow: false, focus_cell: false, focus_find: true, focus_colour: 0, stopped: 0 }
     }
 }
 
@@ -82,6 +116,27 @@ fn hex(s: &str) -> Option<u32> {
 }
 
 impl Settings {
+    pub fn font_family(&self) -> &'static str {
+        FONTS[self.font.min(FONTS.len() - 1)].1
+    }
+
+    /// How long changes wait before they're saved, if they are.
+    pub fn autosave_minutes(&self) -> Option<u32> {
+        match self.autosave {
+            1 => Some(self.autosave_every),
+            2 => Some(self.autosave_own),
+            _ => None,
+        }
+    }
+
+    /// Sets how the intervals are chosen (or off), remembering the choice for the switch.
+    pub fn set_autosave(&mut self, mode: u8) {
+        self.autosave = mode.min(2);
+        if self.autosave > 0 {
+            self.autosave_last = self.autosave;
+        }
+    }
+
     pub fn load() -> Settings {
         let mut s = Settings::default();
         let Ok(text) = std::fs::read_to_string(path()) else { return s };
@@ -96,10 +151,31 @@ impl Settings {
                         _ => ThemeMode::System,
                     }
                 }
+                "font" => s.font = FONTS.iter().position(|f| f.1 == v).unwrap_or(0),
                 "accent" => s.accent = if v == "desktop" { None } else { hex(v).or(s.accent) },
                 "title" => s.accent_title = v != "neutral",
                 "gridlines" => s.gridlines = if v == "default" { None } else { hex(v) },
                 "sheet_in_dark" => s.light_sheet_in_dark = v == "light",
+                "autosave" => {
+                    s.set_autosave(match v {
+                        "set" => 1,
+                        "own" => 2,
+                        _ => 0,
+                    })
+                }
+                "autosave_last" => s.autosave_last = if v == "own" { 2 } else { 1 },
+                "autosave_minutes" => s.autosave_every = v.parse().ok().filter(|m| super::protect_ui::INTERVALS.contains(m)).unwrap_or(5),
+                "autosave_own_minutes" => s.autosave_own = v.parse().unwrap_or(3).clamp(1, 1440),
+                "new_align" => s.new_top = v == "top",
+                "more_colours" => s.more_colours = v == "always",
+                "formula_help" => s.formula_help = v != "off",
+                "flash_fill" => s.flash_fill = v != "off",
+                "error_help" => s.error_help = v != "off",
+                "track_follow" => s.track_follow = v == "on",
+                "focus_cell" => s.focus_cell = v == "on",
+                "focus_find" => s.focus_find = v != "off",
+                "focus_colour" => s.focus_colour = super::datatools::FOCUS.iter().position(|f| f.0 == v).unwrap_or(0),
+                "stop_converting" => s.stopped = v.split(',').filter_map(|k| tabula::convert::KINDS.iter().position(|x| x.key == k.trim())).fold(0, |a, i| a | 1 << i),
                 "startup" => s.start_maximised = v == "maximised",
                 "format_above" => {
                     s.format_above = match v {
@@ -120,6 +196,7 @@ impl Settings {
                         }
                     }
                 }
+                "menu_tools" => s.menu_tools = super::menu_tools::parse(v),
                 "qat" => s.qat = v.split(',').map(|c| c.trim().to_string()).filter(|c| super::qat::qat_info(c).is_some()).collect(),
                 _ => {}
             }
@@ -129,12 +206,13 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "# Tabula settings\ntheme={}\naccent={}\ntitle={}\ngridlines={}\nsheet_in_dark={}\nqat={}\nstartup={}\nformat_above={}\nformula_bar_rows={}\n{}",
+            "# Tabula settings\ntheme={}\nfont={}\naccent={}\ntitle={}\ngridlines={}\nsheet_in_dark={}\nqat={}\nstartup={}\nformat_above={}\nformula_bar_rows={}\nnew_align={}\nautosave={}\nautosave_last={}\nautosave_minutes={}\nautosave_own_minutes={}\nmore_colours={}\nformula_help={}\nflash_fill={}\nerror_help={}\ntrack_follow={}\n{}",
             match self.theme {
                 ThemeMode::System => "system",
                 ThemeMode::Light => "light",
                 ThemeMode::Dark => "dark",
             },
+            self.font_family(),
             self.accent.map(|c| format!("#{:06x}", c)).unwrap_or_else(|| "desktop".into()),
             if self.accent_title { "accent" } else { "neutral" },
             self.gridlines.map(|c| format!("#{:06x}", c)).unwrap_or_else(|| "default".into()),
@@ -143,8 +221,21 @@ impl Settings {
             if self.start_maximised { "maximised" } else { "last" },
             ["off", "all", "font", "borders", "font-borders", "number"][self.format_above.min(5) as usize],
             self.fbar_rows.clamp(1, 10),
+            if self.new_top { "top" } else { "bottom" },
+            ["off", "set", "own"][self.autosave.min(2) as usize],
+            if self.autosave_last == 2 { "own" } else { "set" },
+            self.autosave_every,
+            self.autosave_own,
+            if self.more_colours { "always" } else { "ask" },
+            if self.formula_help { "on" } else { "off" },
+            if self.flash_fill { "on" } else { "off" },
+            if self.error_help { "on" } else { "off" },
+            if self.track_follow { "on" } else { "off" },
             self.window.map(|g| format!("window={},{},{},{},{}\n", g.x, g.y, g.w, g.h, if g.maximised { "max" } else { "normal" })).unwrap_or_default()
         );
+        let on = |b: bool| if b { "on" } else { "off" };
+        let stopped: Vec<&str> = tabula::convert::KINDS.iter().enumerate().filter(|(i, _)| self.stopped >> i & 1 == 1).map(|(_, k)| k.key).collect();
+        let text = format!("{}focus_cell={}\nfocus_find={}\nfocus_colour={}\nstop_converting={}\nmenu_tools={}\n", text, on(self.focus_cell), on(self.focus_find), super::datatools::FOCUS[self.focus_colour.min(super::datatools::FOCUS.len() - 1)].0, stopped.join(","), super::menu_tools::text(&self.menu_tools));
         let _ = std::fs::create_dir_all(super::config_dir());
         let _ = std::fs::write(path(), text);
     }
@@ -264,7 +355,7 @@ pub fn desktop() -> Desktop {
 // Colours
 // ---------------------------------------------------------------------------
 
-fn mix(a: u32, b: u32, t: f32) -> u32 {
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| -> (f32, f32) { (((a >> s) & 255) as f32, ((b >> s) & 255) as f32) };
     let m = |s: u32| -> u32 {
         let (x, y) = ch(s);
@@ -286,6 +377,11 @@ pub fn contrast_text(bg: u32) -> u32 {
     if luminance(bg) > 150.0 { 0x1A1A1A } else { 0xFFFFFF }
 }
 
+/// A lighter shade of a colour too dark to read on a dark sheet; others as they are.
+pub fn lift(c: u32) -> u32 {
+    if luminance(c) < 38.0 { tabula::io::xlsx_styles::apply_tint(c, 0.5) } else { c }
+}
+
 /// The colours for the cells, which Rust draws itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SheetColours {
@@ -301,6 +397,15 @@ impl Default for SheetColours {
 }
 
 impl App {
+    /// A new, empty workbook, set up as the settings say.
+    pub fn new_workbook(&self) -> tabula::workbook::Workbook {
+        let mut wb = tabula::workbook::Workbook::new();
+        if self.settings.new_top {
+            wb.set_default_style(tabula::workbook::Style { v_align: tabula::workbook::VAlign::Top, ..wb.style(0).clone() });
+        }
+        wb
+    }
+
     /// Whether the interface is dark, given the setting and the desktop.
     pub fn effective_dark(&self) -> bool {
         match self.settings.theme {
@@ -312,6 +417,7 @@ impl App {
 
     /// Work out every theme colour and hand them to the interface.
     pub fn apply_theme(&mut self) {
+        tabula::convert::set_stopped(self.settings.stopped);
         let dark = self.effective_dark();
         let accent = self.settings.accent.or(self.desktop.accent).unwrap_or(ACCENTS[0].1);
         // keep the accent readable on the background
@@ -319,6 +425,7 @@ impl App {
         let ui = self.ui();
         let t = ui.global::<Theme>();
         t.set_dark(dark);
+        t.set_font(self.settings.font_family().into());
         t.set_brand(col(accent));
         if dark {
             let bg = 0x1F1F23;
@@ -340,6 +447,7 @@ impl App {
             t.set_sel_fill(cola(accent, 0x40));
             t.set_panel(col(panel));
             t.set_panel_alt(col(0x323238));
+            t.set_dialog_title(col(mix(accent, panel, 0.68)));
             t.set_freeze_line(col(0x7A7A84));
             t.set_scroll_bg(col(0x26262B));
             let light_sheet = self.settings.light_sheet_in_dark;
@@ -364,12 +472,20 @@ impl App {
             t.set_sel_fill(cola(accent, 0x1F));
             t.set_panel(col(0xFFFFFF));
             t.set_panel_alt(col(0xFAFAFC));
+            t.set_dialog_title(col(mix(accent, 0xFFFFFF, 0.82)));
             t.set_freeze_line(col(0x9B9BA3));
             t.set_scroll_bg(col(0xF1F1F4));
             t.set_cell_bg(col(0xFFFFFF));
             t.set_grid_line(col(self.settings.gridlines.unwrap_or(0xE1E1E6)));
             self.sheet_colours = SheetColours::default();
         }
+    }
+
+    /// Focus Cell's colour, let through to what's under it (more strongly on a dark sheet, where
+    /// the same tint is hardly seen).
+    pub fn focus_tint(&self) -> slint::Color {
+        let c = super::datatools::FOCUS[self.settings.focus_colour.min(super::datatools::FOCUS.len() - 1)].1;
+        cola(c, if self.sheet_colours.dark { 0x48 } else { 0x40 })
     }
 
     /// Re-read the desktop's preferences (called on a timer while following the desktop).
@@ -400,6 +516,8 @@ impl App {
             ThemeMode::Light => 1,
             ThemeMode::Dark => 2,
         });
+        d.set_set_font_names(ModelRc::new(VecModel::from(FONTS.iter().map(|f| SharedString::from(f.0)).collect::<Vec<_>>())));
+        d.set_set_font(s.font as i32);
         let mut names: Vec<SharedString> = vec!["Desktop accent colour".into()];
         names.extend(ACCENTS.iter().map(|a| SharedString::from(a.0)));
         names.push("Custom…".into());
@@ -434,6 +552,21 @@ impl App {
             .into(),
         );
         d.set_set_start_max(self.settings.start_maximised);
+        d.set_set_new_top(self.settings.new_top);
+        d.set_set_more_colours(self.settings.more_colours);
+        d.set_set_formula_help(self.settings.formula_help);
+        d.set_set_flash_fill(self.settings.flash_fill);
+        d.set_set_error_help(self.settings.error_help);
+        d.set_set_track_follow(self.settings.track_follow);
+        d.set_set_focus(self.settings.focus_cell);
+        d.set_set_focus_find(self.settings.focus_find);
+        d.set_set_focus_colour(self.settings.focus_colour as i32);
+        d.set_set_focus_swatches(ModelRc::new(VecModel::from(super::datatools::FOCUS.iter().map(|f| col(f.1)).collect::<Vec<_>>())));
+        d.set_set_focus_names(ModelRc::new(VecModel::from(super::datatools::FOCUS.iter().map(|f| SharedString::from(f.0)).collect::<Vec<_>>())));
+        self.show_conversions();
+        d.set_as_mode(self.settings.autosave as i32);
+        d.set_as_set(super::protect_ui::INTERVALS.iter().position(|m| *m == self.settings.autosave_every).unwrap_or(2) as i32);
+        d.set_as_own(self.settings.autosave_own as i32);
         d.set_set_fmt_above(self.settings.format_above > 0);
         d.set_set_fmt_above_kind(self.settings.format_above.max(1) as i32 - 1);
         self.settings_before = Some(self.settings.clone());
@@ -450,6 +583,7 @@ impl App {
             2 => ThemeMode::Dark,
             _ => ThemeMode::System,
         };
+        s.font = (d.get_set_font().max(0) as usize).min(FONTS.len() - 1);
         let i = d.get_set_accent().max(0) as usize;
         s.accent = if i == 0 {
             None
@@ -467,6 +601,18 @@ impl App {
         };
         s.light_sheet_in_dark = d.get_set_light_sheet();
         s.start_maximised = d.get_set_start_max();
+        s.new_top = d.get_set_new_top();
+        s.more_colours = d.get_set_more_colours();
+        s.formula_help = d.get_set_formula_help();
+        s.flash_fill = d.get_set_flash_fill();
+        s.error_help = d.get_set_error_help();
+        s.track_follow = d.get_set_track_follow();
+        s.focus_cell = d.get_set_focus();
+        s.focus_find = d.get_set_focus_find();
+        s.focus_colour = (d.get_set_focus_colour().max(0) as usize).min(super::datatools::FOCUS.len() - 1);
+        s.set_autosave(d.get_as_mode().clamp(0, 2) as u8);
+        s.autosave_every = super::protect_ui::INTERVALS[(d.get_as_set().max(0) as usize).min(super::protect_ui::INTERVALS.len() - 1)];
+        s.autosave_own = d.get_as_own().clamp(1, 1440) as u32;
         s.format_above = if d.get_set_fmt_above() { (d.get_set_fmt_above_kind().clamp(0, 4) + 1) as u8 } else { 0 };
         if s.theme == ThemeMode::System || s.accent.is_none() {
             self.desktop = desktop();
@@ -475,8 +621,27 @@ impl App {
         self.apply_theme();
     }
 
+    /// The list of automatic conversions, ticked where they aren't stopped.
+    fn show_conversions(&self) {
+        let ui = self.ui();
+        let v: Vec<crate::CheckItemVM> = tabula::convert::KINDS.iter().enumerate().map(|(i, k)| crate::CheckItemVM { label: k.label.into(), key: k.example.into(), checked: self.settings.stopped >> i & 1 == 0 }).collect();
+        ui.global::<Dlg>().set_set_conv(ModelRc::new(VecModel::from(v)));
+    }
+
     pub fn settings_command(&mut self, cmd: &str) -> bool {
         match cmd {
+            "set-conv-all" | "set-conv-none" => {
+                self.settings.stopped = if cmd == "set-conv-all" { 0 } else { (1 << tabula::convert::KINDS.len()) - 1 };
+                self.apply_theme();
+                self.show_conversions();
+            }
+            c if c.starts_with("set-conv:") => {
+                if let Ok(i) = c[9..].parse::<u32>() {
+                    self.settings.stopped ^= 1 << i;
+                    self.apply_theme();
+                    self.show_conversions();
+                }
+            }
             "options" | "settings" => self.open_settings(),
             "set-changed" => {
                 self.settings_from_dialog();
@@ -494,6 +659,7 @@ impl App {
             "set-cancel" => {
                 if let Some(prev) = self.settings_before.take() {
                     self.settings = prev;
+                    self.push_qat();
                     self.apply_theme();
                 }
                 let ui = self.ui();
@@ -504,6 +670,7 @@ impl App {
             "set-reset" => {
                 self.settings = Settings::default();
                 self.desktop = desktop();
+                self.push_qat();
                 self.apply_theme();
                 self.open_settings_keep();
                 self.refresh();

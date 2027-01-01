@@ -53,6 +53,9 @@ fn expand(p: &str) -> PathBuf {
 
 impl App {
     pub fn fd_open(&mut self, save: bool, suggested: &str) {
+        self.fd_merge = false;
+        self.fd_export = None;
+        self.fd_import = None;
         let start = self
             .wb
             .path
@@ -81,14 +84,44 @@ impl App {
         d.set_fd_name(suggested.into());
         let ext = Path::new(suggested).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "xlsx".into());
         d.set_fd_type(SAVE_EXTS.iter().position(|e| *e == ext).unwrap_or(0) as i32);
+        d.set_fd_system(save && native_dialogs_available());
+        self.fd_new_password = None;
+        self.fd_password_setup();
+        d.set_fd_kinds("Spreadsheets (*.xlsx *.xlsm *.xls *.ods *.csv *.tsv *.txt)".into());
+        d.set_fd_import(false);
         self.fd_list(&start);
         self.set_dialog("file");
+    }
+
+    /// The dialog for choosing a file to import: one of `import::KINDS`, or any of them.
+    pub fn fd_import(&mut self, kind: Option<usize>) {
+        self.fd_open(false, "");
+        self.fd_import = Some(kind);
+        let ui = self.ui();
+        ui.global::<Dlg>().set_fd_title(match kind {
+            Some(k) => format!("Import: {}", tabula::import::KINDS[k].0).into(),
+            None => "Import Data".into(),
+        });
+        let d = ui.global::<Dlg>();
+        d.set_fd_import(true);
+        d.set_fd_kinds(match kind {
+            Some(k) => tabula::import::KINDS[k].1.iter().map(|e| format!("*.{}", e)).collect::<Vec<_>>().join(" ").into(),
+            None => "CSV, text, PDF, spreadsheets, web pages, JSON, XML, Word".into(),
+        });
+        let dir = self.fd_dir.clone();
+        self.fd_list(&dir);
     }
 
     fn fd_list(&mut self, dir: &Path) {
         let __ui = self.ui();
         let d = __ui.global::<Dlg>();
         let save = d.get_fd_save();
+        // which files are listed
+        let exts: Vec<&str> = match self.fd_import {
+            None => OPEN_EXTS.to_vec(),
+            Some(Some(k)) => tabula::import::KINDS[k].1.to_vec(),
+            Some(None) => tabula::import::KINDS.iter().flat_map(|k| k.1.iter().copied()).collect(),
+        };
         let mut dirs = vec![];
         let mut files = vec![];
         if let Ok(rd) = std::fs::read_dir(dir) {
@@ -103,7 +136,7 @@ impl App {
                     dirs.push((name, path, md));
                 } else {
                     let ext = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    let ok = if save { SAVE_EXTS.contains(&ext.as_str()) || OPEN_EXTS.contains(&ext.as_str()) } else { OPEN_EXTS.contains(&ext.as_str()) };
+                    let ok = if save { SAVE_EXTS.contains(&ext.as_str()) || OPEN_EXTS.contains(&ext.as_str()) } else { exts.contains(&ext.as_str()) };
                     if ok {
                         files.push((name, path, md));
                     }
@@ -199,6 +232,9 @@ impl App {
                         s.push(format!(".{}", want));
                         path = PathBuf::from(s);
                     }
+                    if !self.fd_password(&tabula::io::ext(&path)) {
+                        return true;
+                    }
                     st.set_dialog("".into());
                     if path.exists() {
                         self.fd_pending_path = Some(path.clone());
@@ -212,10 +248,30 @@ impl App {
                     }
                 } else if path.is_file() {
                     st.set_dialog("".into());
-                    self.open_path(&path);
+                    if std::mem::take(&mut self.fd_merge) {
+                        self.merge_styles_from(&path);
+                    } else if self.fd_import.take().is_some() {
+                        self.start_import(&path, None);
+                    } else {
+                        self.open_path(&path);
+                    }
                     self.focus_grid();
                 } else {
                     self.status = format!("File not found: {}", path.display());
+                }
+            }
+            "fd-system" => {
+                let name = d.get_fd_name().to_string();
+                // the password is settled first, as that dialog can't ask for it
+                if !self.fd_password(&if d.get_fd_protect() { "xlsx".to_string() } else { String::new() }) {
+                    return true;
+                }
+                if let Some(p) = self.system_save_dialog(&name) {
+                    if !self.fd_password(&tabula::io::ext(&p)) {
+                        return true;
+                    }
+                    st.set_dialog("".into());
+                    self.fd_finish_save(p);
                 }
             }
             _ => return false,
@@ -225,6 +281,17 @@ impl App {
     }
 
     pub fn fd_finish_save(&mut self, path: PathBuf) {
+        if let Some(which) = self.fd_export.take() {
+            self.export_sheets(which, path);
+            self.focus_grid();
+            return;
+        }
+        if let Some(p) = self.fd_new_password.take() {
+            self.wb.password = p;
+            let ui = self.ui();
+            ui.global::<Dlg>().set_pw_one("".into());
+            ui.global::<Dlg>().set_pw_two("".into());
+        }
         if self.save_to(&path) {
             if self.fd_then_pending {
                 self.fd_then_pending = false;
@@ -242,5 +309,8 @@ impl App {
             self.fd_then_pending = false;
             self.pending = None;
         }
+        self.fd_merge = false;
+        self.fd_export = None;
+        self.fd_import = None;
     }
 }

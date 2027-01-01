@@ -72,7 +72,7 @@ impl App {
                         Err(e) => errors.push(e),
                     }
                 }
-                self.wb.recalc();
+                self.run_calc(super::calc::CalcKind::Auto);
                 self.wb.dirty = true;
                 self.sync_links();
                 if errors.is_empty() {
@@ -108,7 +108,7 @@ impl App {
                         d.set_lk_message(e.into());
                     }
                 }
-                self.wb.recalc();
+                self.run_calc(super::calc::CalcKind::Auto);
                 self.wb.dirty = true;
                 self.sync_links();
             }
@@ -119,7 +119,7 @@ impl App {
                 }
                 self.checkpoint();
                 let n: usize = list.iter().map(|l| links::break_link(&mut self.wb, l)).sum();
-                self.wb.recalc();
+                self.run_calc(super::calc::CalcKind::Auto);
                 self.wb.dirty = true;
                 self.status = format!("Broke links in {} cell{}: they now hold their values", n, if n == 1 { "" } else { "s" });
                 self.sync_links();

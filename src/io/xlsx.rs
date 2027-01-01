@@ -33,9 +33,15 @@ fn conv_border(b: &umya::Border, theme: &umya::structs::drawing::Theme) -> Borde
     let style = match b.get_style() {
         B::None => BorderStyle::None,
         B::Thin => BorderStyle::Thin,
-        B::Medium | B::MediumDashDot | B::MediumDashDotDot | B::MediumDashed => BorderStyle::Medium,
+        B::Medium => BorderStyle::Medium,
+        B::MediumDashed => BorderStyle::MediumDashed,
+        B::MediumDashDot => BorderStyle::MediumDashDot,
+        B::MediumDashDotDot => BorderStyle::MediumDashDotDot,
         B::Thick => BorderStyle::Thick,
-        B::Dashed | B::DashDot | B::DashDotDot | B::SlantDashDot => BorderStyle::Dashed,
+        B::Dashed => BorderStyle::Dashed,
+        B::DashDot => BorderStyle::DashDot,
+        B::DashDotDot => BorderStyle::DashDotDot,
+        B::SlantDashDot => BorderStyle::SlantDashDot,
         B::Dotted => BorderStyle::Dotted,
         B::Double => BorderStyle::Double,
         B::Hair => BorderStyle::Hair,
@@ -43,19 +49,33 @@ fn conv_border(b: &umya::Border, theme: &umya::structs::drawing::Theme) -> Borde
     Border { style, color: conv_color(b.get_color(), theme).unwrap_or(0) }
 }
 
+fn region() -> String {
+    let loc = ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).unwrap_or_default();
+    loc.split(['.', '@']).next().unwrap_or("").split('_').nth(1).unwrap_or("").to_uppercase()
+}
+
 /// The short date format of the computer's region (from LC_ALL, LC_TIME or LANG), used for
 /// Excel's built-in short date.
 pub fn short_date() -> &'static str {
     static D: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
     D.get_or_init(|| {
-        let loc = ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).unwrap_or_default();
-        let region = loc.split(['.', '@']).next().unwrap_or("").split('_').nth(1).unwrap_or("").to_uppercase();
-        let lang = loc.split('_').next().unwrap_or("").to_lowercase();
-        match region.as_str() {
+        match region().as_str() {
             "US" | "PH" | "FM" | "PW" | "MH" => "m/d/yyyy",
             "CN" | "JP" | "KR" | "TW" | "HU" | "LT" | "SE" => "yyyy-mm-dd",
             _ => "dd/mm/yyyy",
         }
+    })
+}
+
+/// The currency symbol of the computer's region.
+pub fn currency() -> &'static str {
+    static C: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    C.get_or_init(|| match region().as_str() {
+        "GB" | "UK" | "GG" | "JE" | "IM" => "£",
+        "AT" | "BE" | "CY" | "DE" | "EE" | "ES" | "FI" | "FR" | "GR" | "HR" | "IE" | "IT" | "LT" | "LU" | "LV" | "MT" | "NL" | "PT" | "SI" | "SK" => "€",
+        "JP" | "CN" => "¥",
+        "IN" => "₹",
+        _ => "$",
     })
 }
 
@@ -133,6 +153,23 @@ fn conv_style(s: &umya::Style, theme: &umya::structs::drawing::Theme) -> Style {
     st
 }
 
+/// Whether a formula has one of the functions whose results can fill several cells. Excel has to
+/// be told, or it takes only one value from them.
+fn array_function(f: &str) -> bool {
+    ["FILTER(", "SORT(", "UNIQUE(", "SEQUENCE(", "XLOOKUP(", "TEXTSPLIT(", "GROUPBY(", "HSTACK(", "VSTACK(", "LAMBDA(", "LET("].iter().any(|n| f.contains(n))
+}
+
+/// The sheet a workbook was last left on, by name.
+pub fn active_sheet(path: &Path) -> Option<String> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+    let x = super::xlsx_charts::read_part(&mut z, "xl/workbook.xml")?;
+    let doc = super::xlsx_styles::parse_xml(x.as_bytes())?;
+    let root = doc.kid("workbook")?;
+    let i = root.kid("bookViews")?.kid("workbookView")?.num::<usize>("activeTab")?;
+    let name = root.kid("sheets")?.all("sheet").nth(i)?.get("name")?.to_string();
+    Some(name)
+}
+
 /// Names of hidden sheets, read straight from xl/workbook.xml.
 fn hidden_sheet_names(path: &Path) -> Vec<String> {
     let Ok(f) = std::fs::File::open(path) else { return vec![] };
@@ -162,9 +199,27 @@ fn hidden_sheet_names(path: &Path) -> Vec<String> {
 const SECS_PER_MB: f32 = 0.22;
 
 pub fn read(path: &Path) -> Result<Workbook, String> {
-    let hidden = hidden_sheet_names(path);
     let ext_books = super::xlsx_extra::external_books(path);
     let t0 = std::time::Instant::now();
+    // the fast reader first (TABULA_UMYA=1 forces the umya one, for comparison)
+    if std::env::var_os("TABULA_UMYA").is_none() {
+        crate::progress::phase(0.0, 0.85, crate::progress::estimate_secs(path, SECS_PER_MB / 6.0));
+        if let Some((wb, outside)) = super::xlsx_fast::read(path, &ext_books) {
+            return Ok(finish_read(path, wb, Some(&outside), t0));
+        }
+        if crate::profiling() {
+            eprintln!("fast read failed: using umya");
+        }
+    }
+    read_umya(path)
+}
+
+/// Reads an .xlsx through umya-spreadsheet's object model (the fallback reader, and the
+/// reference the fast reader is tested against).
+pub fn read_umya(path: &Path) -> Result<Workbook, String> {
+    let ext_books = super::xlsx_extra::external_books(path);
+    let t0 = std::time::Instant::now();
+    let hidden = hidden_sheet_names(path);
     crate::progress::phase(0.0, 0.6, crate::progress::estimate_secs(path, SECS_PER_MB));
     let book = umya::reader::xlsx::read(path).map_err(|e| format!("Could not read XLSX: {:?}", e))?;
     let total_cells: usize = book.get_sheet_collection().iter().map(|ws| ws.get_cell_collection().len()).sum::<usize>().max(1);
@@ -191,14 +246,19 @@ pub fn read(path: &Path) -> Result<Workbook, String> {
                 umya::CellRawValue::Numeric(n) => Value::Number(*n),
                 umya::CellRawValue::Bool(b) => Value::Bool(*b),
                 umya::CellRawValue::String(s) | umya::CellRawValue::Lazy(s) => Value::Text(s.to_string()),
-                umya::CellRawValue::RichText(rt) => Value::Text(rt.get_text().to_string()),
+                umya::CellRawValue::RichText(rt) => {
+                    if rt.get_rich_text_elements().len() > 1 && wb.lost.is_empty() {
+                        wb.lost.push(super::xlsx_fast::MIXED.into());
+                    }
+                    Value::Text(rt.get_text().to_string())
+                }
                 umya::CellRawValue::Error(e) => Value::Error(XlError::parse(&e.to_string()).unwrap_or(XlError::Value)),
                 umya::CellRawValue::Empty => Value::Empty,
             };
             let formula = if cell.is_formula() {
                 let f = cell.get_formula();
                 let f = f.strip_prefix('=').unwrap_or(f);
-                if f.is_empty() { None } else { Some(crate::links::expand_indexed(f, &ext_books)) }
+                if f.is_empty() { None } else { Some(crate::links::expand_indexed(&super::xlsx_tables::strip_prefixes(f), &ext_books)) }
             } else {
                 None
             };
@@ -270,22 +330,38 @@ pub fn read(path: &Path) -> Result<Workbook, String> {
     if crate::profiling() {
         eprintln!("cells converted: {:.2?}", t0.elapsed());
     }
+    // freeing a large parsed file takes seconds: do it in the background
+    std::thread::spawn(move || drop(book));
+    Ok(finish_read(path, wb, None, t0))
+}
+
+/// Reads an .xlsx with the fast reader only (None if it can't), for tests.
+pub fn read_fast(path: &Path) -> Option<Workbook> {
+    let ext_books = super::xlsx_extra::external_books(path);
+    let (wb, outside) = super::xlsx_fast::read(path, &ext_books)?;
+    Some(finish_read(path, wb, Some(&outside), std::time::Instant::now()))
+}
+
+/// Charts, page setup, validations, calculation options and Tabula's own extras, read after
+/// the cells. `outside` is each sheet's XML around its cell data, when already unpacked.
+fn finish_read(path: &Path, mut wb: Workbook, outside: Option<&[String]>, t0: std::time::Instant) -> Workbook {
     crate::progress::phase(0.85, 0.9, 0.2 + crate::progress::estimate_secs(path, 0.02));
+    super::xlsx_extra::read_names(path, &mut wb);
     super::xlsx_charts::read_charts(path, &mut wb);
     if crate::profiling() { eprintln!("read_charts {:.2?}", t0.elapsed()); }
-    super::xlsx_extra::read_sheet_extras(path, &mut wb);
+    super::xlsx_extra::read_sheet_extras_with(path, &mut wb, outside);
     if crate::profiling() { eprintln!("read_sheet_extras {:.2?}", t0.elapsed()); }
+    super::xlsx_tables::read(path, &mut wb);
     super::xlsx_extra::read_calc_settings(path, &mut wb);
     if crate::profiling() { eprintln!("read_calc_settings {:.2?}", t0.elapsed()); }
-    if let Some(meta) = super::xlsx_charts::read_custom_property(path, super::PIVOT_PROP) {
-        super::apply_pivots_meta(&mut wb, &meta);
-    }
+    super::xlsx_pivots::read(path, &mut wb, super::xlsx_charts::read_custom_property(path, super::PIVOT_PROP));
+    super::xlsx_slicers::read(path, &mut wb);
+    super::xlsx_lost::find(path, &mut wb, outside);
+    crate::slicer::restore(&mut wb, &super::xlsx_charts::read_custom_property(path, super::SLICER_PROP).unwrap_or_default());
     if let Some(meta) = super::xlsx_charts::read_custom_property(path, super::FILTER_PROP) {
         super::apply_chart_filters_meta(&mut wb, &meta);
     }
-    // freeing a large parsed file takes seconds: do it in the background
-    std::thread::spawn(move || drop(book));
-    Ok(wb)
+    wb
 }
 
 // ---------------------------------------------------------------------------
@@ -377,12 +453,18 @@ fn xw_border(b: &Border) -> xw::FormatBorder {
         BorderStyle::Dotted => xw::FormatBorder::Dotted,
         BorderStyle::Double => xw::FormatBorder::Double,
         BorderStyle::Hair => xw::FormatBorder::Hair,
+        BorderStyle::MediumDashed => xw::FormatBorder::MediumDashed,
+        BorderStyle::DashDot => xw::FormatBorder::DashDot,
+        BorderStyle::MediumDashDot => xw::FormatBorder::MediumDashDot,
+        BorderStyle::DashDotDot => xw::FormatBorder::DashDotDot,
+        BorderStyle::MediumDashDotDot => xw::FormatBorder::MediumDashDotDot,
+        BorderStyle::SlantDashDot => xw::FormatBorder::SlantDashDot,
     }
 }
 
 pub fn to_format(st: &Style) -> xw::Format {
     let mut f = xw::Format::new();
-    if st.num_fmt == short_date() {
+    if st.num_fmt == short_date() && !st.fixed_date {
         // back to Excel's own short date, so it shows in each reader's regional style
         f = f.set_num_format_index(14);
     } else if st.num_fmt != "General" {
@@ -447,18 +529,7 @@ pub fn to_format(st: &Style) -> xw::Format {
     if st.rotation != 0 {
         f = f.set_rotation(st.rotation);
     }
-    for (b, which) in [(&st.left, 0), (&st.right, 1), (&st.top, 2), (&st.bottom, 3)] {
-        if b.style != BorderStyle::None {
-            let bs = xw_border(b);
-            let col = xw::Color::RGB(b.color);
-            f = match which {
-                0 => f.set_border_left(bs).set_border_left_color(col),
-                1 => f.set_border_right(bs).set_border_right_color(col),
-                2 => f.set_border_top(bs).set_border_top_color(col),
-                _ => f.set_border_bottom(bs).set_border_bottom_color(col),
-            };
-        }
-    }
+    f = set_borders(f, &[st.left, st.right, st.top, st.bottom]);
     if !st.locked {
         f = f.set_unlocked();
     }
@@ -482,97 +553,34 @@ fn cf_format(cf: &CfFormat) -> xw::Format {
     if cf.italic {
         f = f.set_italic();
     }
+    if cf.strike {
+        f = f.set_font_strikethrough();
+    }
+    match cf.underline {
+        Underline::None => {}
+        Underline::Double | Underline::DoubleAccounting => f = f.set_underline(xw::FormatUnderline::Double),
+        _ => f = f.set_underline(xw::FormatUnderline::Single),
+    }
+    if let Some(n) = &cf.num_fmt {
+        f = f.set_num_format(n);
+    }
+    set_borders(f, &cf.borders)
+}
+
+fn set_borders(mut f: xw::Format, borders: &[Border; 4]) -> xw::Format {
+    for (which, b) in borders.iter().enumerate() {
+        if b.style != BorderStyle::None {
+            let bs = xw_border(b);
+            let col = xw::Color::RGB(b.color);
+            f = match which {
+                0 => f.set_border_left(bs).set_border_left_color(col),
+                1 => f.set_border_right(bs).set_border_right_color(col),
+                2 => f.set_border_top(bs).set_border_top_color(col),
+                _ => f.set_border_bottom(bs).set_border_bottom_color(col),
+            };
+        }
+    }
     f
-}
-
-fn cf_value(s: &str) -> xw::ConditionalFormatValue {
-    if let Some(f) = s.strip_prefix('=') {
-        return xw::ConditionalFormatValue::from(format!("={}", f).as_str());
-    }
-    match s.parse::<f64>() {
-        Ok(n) => xw::ConditionalFormatValue::from(n),
-        Err(_) => xw::ConditionalFormatValue::from(format!("\"{}\"", s.replace('"', "\"\"")).as_str()),
-    }
-}
-
-fn add_cf(ws: &mut xw::Worksheet, cf: &CondFormat) -> Result<(), xw::XlsxError> {
-    let r = cf.range;
-    let fmt = cf_format(&cf.format);
-    let (r1, c1, r2, c2) = (r.r1, r.c1 as u16, r.r2, r.c2 as u16);
-    match &cf.rule {
-        CfRule::CellIs { op, v1, v2 } => {
-            use xw::ConditionalFormatCellRule as C;
-            let rule = match op.as_str() {
-                ">" => C::GreaterThan(cf_value(v1)),
-                "<" => C::LessThan(cf_value(v1)),
-                ">=" => C::GreaterThanOrEqualTo(cf_value(v1)),
-                "<=" => C::LessThanOrEqualTo(cf_value(v1)),
-                "=" => C::EqualTo(cf_value(v1)),
-                "<>" => C::NotEqualTo(cf_value(v1)),
-                "between" => C::Between(cf_value(v1), cf_value(v2)),
-                _ => C::NotBetween(cf_value(v1), cf_value(v2)),
-            };
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatCell::new().set_rule(rule).set_format(fmt))?;
-        }
-        CfRule::TextContains(t) | CfRule::BeginsWith(t) | CfRule::EndsWith(t) => {
-            use xw::ConditionalFormatTextRule as T;
-            let rule = match &cf.rule {
-                CfRule::TextContains(_) => T::Contains(t.clone()),
-                CfRule::BeginsWith(_) => T::BeginsWith(t.clone()),
-                _ => T::EndsWith(t.clone()),
-            };
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatText::new().set_rule(rule).set_format(fmt))?;
-        }
-        CfRule::Duplicate => {
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatDuplicate::new().set_format(fmt))?;
-        }
-        CfRule::Unique => {
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatDuplicate::new().invert().set_format(fmt))?;
-        }
-        CfRule::Top { n, percent, bottom } => {
-            use xw::ConditionalFormatTopRule as T;
-            let rule = match (percent, bottom) {
-                (false, false) => T::Top(*n as u16),
-                (false, true) => T::Bottom(*n as u16),
-                (true, false) => T::TopPercent(*n as u16),
-                (true, true) => T::BottomPercent(*n as u16),
-            };
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatTop::new().set_rule(rule).set_format(fmt))?;
-        }
-        CfRule::Average { above } => {
-            let rule = if *above { xw::ConditionalFormatAverageRule::AboveAverage } else { xw::ConditionalFormatAverageRule::BelowAverage };
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatAverage::new().set_rule(rule).set_format(fmt))?;
-        }
-        CfRule::Blanks => {
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatBlank::new().set_format(fmt))?;
-        }
-        CfRule::NoBlanks => {
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatBlank::new().invert().set_format(fmt))?;
-        }
-        CfRule::Errors => {
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatError::new().set_format(fmt))?;
-        }
-        CfRule::Formula(f) => {
-            let f = if f.starts_with('=') { f.clone() } else { format!("={}", f) };
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatFormula::new().set_rule(f.as_str()).set_format(fmt))?;
-        }
-        CfRule::ColorScale2 { min, max } => {
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormat2ColorScale::new().set_minimum_color(xw::Color::RGB(*min)).set_maximum_color(xw::Color::RGB(*max)))?;
-        }
-        CfRule::ColorScale3 { min, mid, max } => {
-            ws.add_conditional_format(
-                r1,
-                c1,
-                r2,
-                c2,
-                &xw::ConditionalFormat3ColorScale::new().set_minimum_color(xw::Color::RGB(*min)).set_midpoint_color(xw::Color::RGB(*mid)).set_maximum_color(xw::Color::RGB(*max)),
-            )?;
-        }
-        CfRule::DataBar { color } => {
-            ws.add_conditional_format(r1, c1, r2, c2, &xw::ConditionalFormatDataBar::new().set_fill_color(xw::Color::RGB(*color)))?;
-        }
-    }
-    Ok(())
 }
 
 fn runs(levels: &HashMap<u32, u8>, level: u8) -> Vec<(u32, u32)> {
@@ -592,7 +600,24 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
     let mut ext_books: Vec<(String, Vec<String>)> = vec![];
     let e = |e: xw::XlsxError| format!("Could not write XLSX: {}", e);
     let mut book = xw::Workbook::new();
-    let formats: Vec<xw::Format> = wb.styles.iter().map(to_format).collect();
+    // a style that looks standard but isn't the default one must stay distinct from it, both for
+    // plain cells in formatted columns and when the workbook has a default style of its own
+    let plain = Style::default();
+    let own_default = wb.styles[0] != plain;
+    let named = crate::cell_styles::in_file(wb);
+    let formats: Vec<xw::Format> = wb
+        .styles
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let f = if *s == plain && i > 0 { to_format(s).set_align(xw::FormatAlign::Bottom) } else { to_format(s) };
+            // which cell style it has: put right once the file is written (see named_styles)
+            match s.cell_style.as_ref().and_then(|n| named.iter().position(|x| x.name == *n)) {
+                Some(k) => f.set_font_scheme(super::xlsx_extra::style_mark(k)),
+                None => f,
+            }
+        })
+        .collect();
     let mut warnings = Vec::new();
     let mut chart_plan = super::xlsx_charts::ChartPlan::default();
     let total_cells: usize = wb.sheets.iter().map(|s| s.cells.len()).sum::<usize>().max(1);
@@ -629,6 +654,15 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         if !sh.show_gridlines {
             ws.set_screen_gridlines(false);
         }
+        if sh.zoom != 1.0 {
+            ws.set_zoom((sh.zoom * 100.0).round().clamp(10.0, 400.0) as u16);
+        }
+        if let Some(w) = sh.def_col_width {
+            ws.set_column_range_width_pixels(0, (crate::address::MAX_COLS - 1) as u16, w.round() as u16).map_err(e)?;
+        }
+        if let Some(h) = sh.def_row_height {
+            ws.set_default_row_height_pixels(h.round() as u16);
+        }
         for (c, w) in sh.col_widths.iter() {
             ws.set_column_width_pixels(*c as u16, *w as u16).map_err(e)?;
         }
@@ -647,19 +681,40 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
                 ws.merge_range(m.r1, m.c1 as u16, m.r2, m.c2 as u16, "", &formats[st as usize]).map_err(e)?;
             }
         }
+        let mut spilt = vec![];
         for ((r, c), cell) in sh.cells.iter() {
             cells_done += 1;
             if cells_done % 8192 == 0 {
                 crate::progress::set(cells_done as f32 / total_cells as f32);
             }
             let (r, c16) = (*r, *c as u16);
-            let fmt = &formats[cell.style as usize];
+            // a cell with no style of its own takes its row's or column's
+            let sid = if cell.style != 0 { cell.style } else { sh.style_id(r, *c) };
+            let fmt = &formats[sid as usize];
             if let Some(f) = &cell.formula {
-                let f = if crate::links::has_external(f) { crate::links::index_refs(f, &mut ext_books) } else { f.clone() };
-                let mut fo = xw::Formula::new(format!("={}", f));
+                let f = &*crate::tables::to_file(wb, si, r, *c, f);
+                let f = if crate::links::has_external(f) { crate::links::index_refs(f, &mut ext_books) } else { f.to_string() };
+                let f = if cell.ast.is_some() { super::xlsx_tables::add_prefixes(&f) } else { f };
                 let res = cell.value.display_raw();
-                fo = fo.set_result(res);
-                ws.write_formula_with_format(r, c16, fo, fmt).map_err(e)?;
+                let fo = xw::Formula::new(format!("={}", f)).set_result(res);
+                match sh.spill_src.get(&(r, *c)).filter(|s| s.0 as u64 * s.1 as u64 > 1) {
+                    // (one that has no room fills only its own cell)
+                    Some((h, w)) => {
+                        let (r2, c2) = if cell.value == Value::Error(XlError::Spill) { (r, *c) } else { ((r + h - 1).min(crate::address::MAX_ROWS - 1), (*c + w - 1).min(crate::address::MAX_COLS - 1)) };
+                        spilt.push((r, *c, r2, c2, fo, sid));
+                    }
+                    None if array_function(&f) => {
+                        ws.write_dynamic_formula_with_format(r, c16, fo, fmt).map_err(e)?;
+                    }
+                    None => {
+                        ws.write_formula_with_format(r, c16, fo, fmt).map_err(e)?;
+                    }
+                }
+                continue;
+            }
+            // a table's headings have to be text
+            if let Some(t) = sh.table_at(r, *c).filter(|t| t.header && t.range.r1 == r) {
+                ws.write_string_with_format(r, c16, &t.columns[(*c - t.range.c1) as usize].name, fmt).map_err(e)?;
                 continue;
             }
             match &cell.value {
@@ -681,6 +736,23 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
                         ws.write_blank(r, c16, fmt).map_err(e)?;
                     }
                 }
+            }
+        }
+        // formulas that fill other cells too, then what's in those
+        for (r, c, r2, c2, fo, sid) in spilt {
+            ws.write_dynamic_array_formula_with_format(r, c as u16, r2, c2 as u16, fo, &formats[sid as usize]).map_err(e)?;
+            for (rr, cc) in (r..=r2).flat_map(|rr| (c..=c2).map(move |cc| (rr, cc))).filter(|k| *k != (r, c)) {
+                let fmt = &formats[sh.style_id(rr, cc) as usize];
+                let c16 = cc as u16;
+                match sh.spill.get(&(rr, cc)) {
+                    Some(Value::Number(n)) => ws.write_number_with_format(rr, c16, *n, fmt),
+                    Some(Value::Text(t)) => ws.write_string_with_format(rr, c16, t, fmt),
+                    Some(Value::Bool(b)) => ws.write_boolean_with_format(rr, c16, *b, fmt),
+                    // (there's no way to write an error that no formula of its own gives)
+                    Some(Value::Error(x)) => ws.write_string_with_format(rr, c16, x.as_str(), fmt),
+                    _ => ws.write_blank(rr, c16, fmt),
+                }
+                .map_err(e)?;
             }
         }
         // outline groups (nested levels)
@@ -708,26 +780,13 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         if let Some(af) = &sh.autofilter {
             let r: Range = af.range;
             ws.autofilter(r.r1, r.c1 as u16, r.r2, r.c2 as u16).map_err(e)?;
-            for (col, flt) in af.filters.iter() {
-                if let ColFilter::Values(set) = flt {
-                    let mut cond = xw::FilterCondition::new();
-                    for v in set {
-                        if v.is_empty() {
-                            cond = cond.add_list_blanks_filter();
-                        } else {
-                            cond = cond.add_list_filter(v.as_str());
-                        }
-                    }
-                    let _ = ws.filter_column(*col as u16, &cond);
-                }
+            if !af.filters.is_empty() {
+                // the settings themselves are put in afterwards (see xlsx_filters)
+                let _ = ws.filter_column(r.c1 as u16, &xw::FilterCondition::new().add_list_filter(super::xlsx_filters::marker(si).as_str()));
             }
             let _ = ws.filter_automatic_off();
         }
-        for cf in &sh.cond_formats {
-            if let Err(er) = add_cf(ws, cf) {
-                warnings.push(format!("Conditional format on {} skipped: {}", cf.range.to_a1(), er));
-            }
-        }
+        warnings.extend(super::xlsx_cond::mark(ws, sh, si, &cf_format));
         warnings.extend(super::xlsx_charts::write_charts(ws, sh, wb, si, &mut chart_plan));
         for ((r, c), cm) in &sh.comments {
             let mut note = xw::Note::new(cm.text.as_str()).set_visible(cm.visible);
@@ -791,9 +850,11 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
             }
         }
     }
-    let meta = super::pivots_meta(wb);
+    let pivots = super::xlsx_pivots::Plan::new(wb);
+    let meta = pivots.meta(wb);
     let filters = super::chart_filters_meta(wb);
-    if !meta.is_empty() || !filters.is_empty() {
+    let slicers = pivots.slicer_note(wb);
+    if !meta.is_empty() || !filters.is_empty() || !slicers.is_empty() {
         let mut props = xw::DocProperties::new();
         if !meta.is_empty() {
             props = props.set_custom_property(super::PIVOT_PROP, meta.as_str());
@@ -801,15 +862,17 @@ pub fn write(wb: &Workbook, path: &Path) -> Result<Vec<String>, String> {
         if !filters.is_empty() {
             props = props.set_custom_property(super::FILTER_PROP, filters.as_str());
         }
+        if !slicers.is_empty() {
+            props = props.set_custom_property(super::SLICER_PROP, slicers.as_str());
+        }
         book.set_properties(&props);
     }
-    if !meta.is_empty() {
-        warnings.push("PivotTables are saved as their current values with formatting. Tabula keeps their layout in the file so they can be refreshed when reopened in Tabula; Excel opens them as ordinary cells.".into());
-    }
+    warnings.extend(pivots.warnings(wb));
     crate::progress::phase(0.45, 0.9, 0.1 + total_cells as f32 / 1_500_000.0);
     book.save(path).map_err(e)?;
     crate::progress::phase(0.9, 1.0, 0.2 + total_cells as f32 / 3_000_000.0);
-    super::xlsx_extra::post_process(path, &ext_books, wb)?;
-    super::xlsx_charts::post_charts(path, wb, &chart_plan)?;
+    let names = super::xlsx_extra::names_xml(wb, &mut ext_books);
+    super::xlsx_extra::post_process(path, &ext_books, wb, own_default, &names, &pivots, &named)?;
+    super::xlsx_charts::post_charts(path, wb, &chart_plan, &pivots.names(wb))?;
     Ok(warnings)
 }

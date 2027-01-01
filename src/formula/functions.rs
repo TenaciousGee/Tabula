@@ -12,17 +12,17 @@ use std::sync::Arc;
 type R<T> = Result<T, XlError>;
 
 pub const FUNCTION_NAMES: &[&str] = &[
-    "ABS", "ADDRESS", "AND", "AVERAGE", "AVERAGEA", "AVERAGEIF", "AVERAGEIFS", "CEILING", "CEILING.MATH", "CHAR", "CHOOSE", "CLEAN", "CODE", "COLUMN",
+    "ABS", "ADDRESS", "AND", "ARRAYTOTEXT", "AVERAGE", "AVERAGEA", "AVERAGEIF", "AVERAGEIFS", "CEILING", "CEILING.MATH", "CHAR", "CHOOSE", "CLEAN", "CODE", "COLUMN",
     "COLUMNS", "CONCAT", "CONCATENATE", "COUNT", "COUNTA", "COUNTBLANK", "COUNTIF", "COUNTIFS", "DATE", "DATEDIF", "DATEVALUE", "DAVERAGE", "DAY",
     "DAYS", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DOLLAR", "DSUM", "EDATE", "EOMONTH", "ERROR.TYPE", "EVEN", "EXACT", "EXP", "FALSE", "FILTER",
-    "FIND", "FIXED", "FLOOR", "FLOOR.MATH", "FV", "HLOOKUP", "HOUR", "IF", "IFERROR", "IFNA", "IFS", "INDEX", "INDIRECT", "INT", "IPMT", "IRR", "ISBLANK",
-    "ISERR", "ISERROR", "ISEVEN", "ISFORMULA", "ISLOGICAL", "ISNA", "ISNONTEXT", "ISNUMBER", "ISODD", "ISOWEEKNUM", "ISTEXT", "LARGE", "LEFT", "LEN",
-    "LN", "LOG", "LOG10", "LOOKUP", "LOWER", "MATCH", "MAX", "MAXA", "MAXIFS", "MEDIAN", "MID", "MIN", "MINA", "MINIFS", "MINUTE", "MOD", "MODE",
-    "MONTH", "MROUND", "N", "NA", "NETWORKDAYS", "NOT", "NOW", "NPER", "NPV", "NUMBERVALUE", "ODD", "OFFSET", "OR", "PI", "PMT", "POWER", "PPMT",
+    "FIND", "FIXED", "FLOOR", "FLOOR.MATH", "FUZZYCOMPARE", "FUZZYDISTANCE", "FUZZYMATCH", "FUZZYSCORE", "FUZZYSEARCH", "FV", "GROUPBY", "HLOOKUP", "HOUR", "HSTACK", "HYPERLINK", "IF", "IFERROR", "IFNA", "IFS", "INDEX", "INDIRECT", "INT", "IPMT", "IRR", "ISBLANK",
+    "ISERR", "ISERROR", "ISEVEN", "ISFORMULA", "ISLOGICAL", "ISNA", "ISNONTEXT", "ISNUMBER", "ISODD", "ISOWEEKNUM", "ISTEXT", "LAMBDA", "LARGE", "LEFT", "LEN", "LET",
+    "LN", "LOG", "LOG10", "LOOKUP", "LOWER", "MATCH", "MAX", "MAXA", "MAXIFS", "MEDIAN", "MID", "MIN", "MINA", "MINIFS", "MINUTE", "MOD", "MODE", "MODE.SNGL",
+    "MONTH", "MROUND", "N", "NA", "NETWORKDAYS", "NOT", "NOW", "NPER", "NPV", "NUMBERVALUE", "ODD", "OFFSET", "OR", "PERCENTOF", "PI", "PMT", "POWER", "PPMT",
     "PRODUCT", "PROPER", "PV", "RAND", "RANDBETWEEN", "RANK", "RANK.EQ", "RATE", "REPLACE", "REPT", "RIGHT", "ROUND", "ROUNDDOWN", "ROUNDUP", "ROW",
     "ROWS", "SEARCH", "SECOND", "SEQUENCE", "SIGN", "SLN", "SMALL", "SORT", "SQRT", "STDEV", "STDEV.P", "STDEV.S", "STDEVP", "SUBSTITUTE", "SUBTOTAL",
     "SUM", "SUMIF", "SUMIFS", "SUMPRODUCT", "SUMSQ", "SWITCH", "T", "TEXT", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TEXTSPLIT", "TIME", "TIMEVALUE",
-    "TODAY", "TRANSPOSE", "TRIM", "TRUE", "TRUNC", "UNIQUE", "UPPER", "VALUE", "VAR", "VAR.P", "VAR.S", "VARP", "VLOOKUP", "WEEKDAY", "WEEKNUM",
+    "TODAY", "TRANSPOSE", "TRIM", "TRUE", "TRUNC", "UNIQUE", "UPPER", "VALUE", "VAR", "VAR.P", "VAR.S", "VARP", "VLOOKUP", "VSTACK", "WEEKDAY", "WEEKNUM",
     "WORKDAY", "XIRR", "XLOOKUP", "XMATCH", "XNPV", "XOR", "YEAR", "YEARFRAC",
 ];
 
@@ -30,7 +30,7 @@ pub const FUNCTION_NAMES: &[&str] = &[
 pub const FUTURE_FUNCTIONS: &[&str] = &[
     "XLOOKUP", "XMATCH", "IFS", "MAXIFS", "MINIFS", "SWITCH", "CONCAT", "TEXTJOIN", "FILTER", "SORT", "UNIQUE", "SEQUENCE", "TEXTBEFORE", "TEXTAFTER",
     "TEXTSPLIT", "IFNA", "DAYS", "ISOWEEKNUM", "CEILING.MATH", "FLOOR.MATH", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "RANK.EQ", "NUMBERVALUE",
-    "ISFORMULA", "XOR",
+    "ISFORMULA", "XOR", "MODE.SNGL", "ARRAYTOTEXT", "GROUPBY", "HSTACK", "LAMBDA", "LET", "PERCENTOF", "VSTACK",
 ];
 
 macro_rules! argc {
@@ -60,7 +60,7 @@ fn is_multi(ev: &EV) -> bool {
 }
 
 /// Evaluate args and apply a scalar function, lifting over arrays element-wise.
-fn lift(ctx: &Ctx, args: &[Expr], f: impl Fn(&[Value]) -> Value) -> EV {
+pub(super) fn lift(ctx: &Ctx, args: &[Expr], f: impl Fn(&[Value]) -> Value) -> EV {
     let evs: Vec<EV> = args.iter().map(|a| ctx.eval(a)).collect();
     lift_evs(ctx, &evs, f)
 }
@@ -905,6 +905,17 @@ fn db_values(ctx: &Ctx, args: &[Expr]) -> R<Vec<Value>> {
 // ---------------------------------------------------------------------------
 
 pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
+    // the same aggregate over the same cells (=A2/SUM(A:A) down a column) is worked out once
+    if args.len() == 1 && matches!(args[0], Expr::Ref(_) | Expr::Range(..) | Expr::Table(_) | Expr::Name(_)) && matches!(name, "SUM" | "SUMSQ" | "PRODUCT" | "AVERAGE" | "AVERAGEA" | "MIN" | "MAX" | "MINA" | "MAXA" | "MEDIAN" | "COUNT" | "COUNTA" | "COUNTBLANK" | "STDEV" | "STDEV.S" | "STDEV.P" | "STDEVP" | "VAR" | "VAR.S" | "VAR.P" | "VARP") {
+        let ev = ctx.eval(&args[0]);
+        if matches!(ev, EV::R(..)) {
+            return ctx.cached_agg(name, &ev, || call_inner(name, args, ctx));
+        }
+    }
+    call_inner(name, args, ctx)
+}
+
+fn call_inner(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
     match name {
         // ---------------- Math & aggregates ----------------
         "SUM" => EV::num(sum_kahan(&tryv!(collect_nums(args, ctx, Collect::default())))),
@@ -925,7 +936,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
             EV::num(if name.starts_with("MIN") { v.iter().cloned().fold(f64::INFINITY, f64::min) } else { v.iter().cloned().fold(f64::NEG_INFINITY, f64::max) })
         }
         "MEDIAN" => EV::num(tryv!(median(tryv!(collect_nums(args, ctx, Collect::default()))))),
-        "MODE" => {
+        "MODE" | "MODE.SNGL" => {
             let v = tryv!(collect_nums(args, ctx, Collect::default()));
             let mut best = None;
             let mut best_n = 1;
@@ -1473,6 +1484,11 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                     out
                 }))
             })
+        }
+        // shows the friendly name, or failing that the address; clicking the cell follows it
+        "HYPERLINK" => {
+            argc!(args, 1, 2);
+            lift(ctx, &args[args.len() - 1..], |v| v[0].clone())
         }
         "TRIM" => {
             argc!(args, 1, 1);
@@ -2332,7 +2348,7 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
             let t = tryv!(text(&ctx.eval_scalar(&args[0])));
             match super::parser::parse(t.trim()) {
                 Ok(Expr::Ref(r)) => ctx.eval(&Expr::Ref(r)),
-                Ok(e @ Expr::Range(..)) => ctx.eval(&e),
+                Ok(e @ (Expr::Range(..) | Expr::Table(_) | Expr::Name(_))) => ctx.eval(&e),
                 _ => EV::err(XlError::Ref),
             }
         }
@@ -2593,7 +2609,33 @@ pub fn call(name: &str, args: &[Expr], ctx: &Ctx) -> EV {
                 },
             }
         }
-        _ => EV::err(XlError::Name),
+        "LAMBDA" => EV::err(if ctx.as_fun(&Expr::Func(name.into(), args.to_vec())).is_some() { XlError::Calc } else { XlError::Value }),
+        "LET" => ctx.let_(args),
+        "HSTACK" | "VSTACK" => ctx.stack(args, name == "VSTACK"),
+        "GROUPBY" => super::lambda::groupby(ctx, args).unwrap_or_else(EV::err),
+        "PERCENTOF" => {
+            argc!(args, 2, 2);
+            let part = sum_kahan(&tryv!(collect_nums(&args[..1], ctx, Collect::default())));
+            let all = sum_kahan(&tryv!(collect_nums(&args[1..], ctx, Collect::default())));
+            if all == 0.0 { EV::err(XlError::Div0) } else { EV::num(part / all) }
+        }
+        "ARRAYTOTEXT" => {
+            argc!(args, 1, 2);
+            let strict = args.len() > 1 && tryv!(opt_num(&[ctx.eval_scalar(&args[1])], 0, 0.0)) != 0.0;
+            let a = ctx.to_arr(&ctx.eval(&args[0]));
+            let one = |v: &Value| match v {
+                Value::Text(t) if strict => format!("\"{}\"", t.replace('"', "\"\"")),
+                v => v.display_raw(),
+            };
+            let rows: Vec<String> = a.data.chunks(a.cols.max(1)).map(|r| r.iter().map(one).collect::<Vec<_>>().join(if strict { "," } else { ", " })).collect();
+            EV::text(if strict { format!("{{{}}}", rows.join(";")) } else { rows.join(", ") })
+        }
+        n if n.starts_with("FUZZY") => super::fuzzy::call(n, args, ctx),
+        // a LAMBDA with a name of its own
+        _ => match ctx.own_fun(name) {
+            Some(f) => ctx.call_fun(&f, args),
+            None => EV::err(XlError::Name),
+        },
     }
 }
 
@@ -2637,7 +2679,7 @@ fn encoding_1252(b: &[u8]) -> (String, (), ()) {
     (s, (), ())
 }
 
-fn code_1252(c: char) -> u32 {
+pub fn code_1252(c: char) -> u32 {
     let u = c as u32;
     if let Some(i) = CP1252_HIGH.iter().position(|&x| x == u) {
         return 0x80 + i as u32;

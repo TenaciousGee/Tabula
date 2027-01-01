@@ -28,8 +28,14 @@ impl App {
         let menu_open = ui.global::<State>().get_menu_open() || ui.global::<State>().get_palette_open();
         if menu_open {
             if key_is(t, Key::Escape) {
-                ui.global::<State>().set_menu_open(false);
-                ui.global::<State>().set_palette_open(false);
+                // a list or palette in front of the context menu goes first
+                let st = ui.global::<State>();
+                if st.get_sub_open() || st.get_palette_open() {
+                    st.set_sub_open(false);
+                    st.set_palette_open(false);
+                } else {
+                    st.set_menu_open(false);
+                }
                 return true;
             }
             return true;
@@ -60,6 +66,9 @@ impl App {
             return true;
         }
         if let Some(h) = self.chart_key(t, m.ctrl) {
+            return h;
+        }
+        if let Some(h) = self.slicer_key(t, m) {
             return h;
         }
         // Key tips (Alt sequences)
@@ -109,10 +118,16 @@ impl App {
                     self.open_validation_list();
                     return true;
                 }
+                if m.alt && dr == 1 && self.pivot_arrow(cur.0, cur.1).is_some() {
+                    let (cx, ry) = (self.layout.col_pos(cur.1).map_or(100.0, |p| p.0), self.layout.row_pos(cur.0).map_or(0.0, |p| p.0 + p.1));
+                    let (ax, ay) = { let ui = self.ui(); let st = ui.global::<State>(); (st.get_grid_abs_x(), st.get_grid_abs_y()) };
+                    self.open_pivot_arrow(cur.0, cur.1, ax + cx, ay + ry);
+                    return true;
+                }
                 if m.alt && dr == 1 {
                     // Alt+Down: open AutoFilter dropdown
-                    if let Some(af) = &self.wb.sheet().autofilter {
-                        if cur.0 == af.range.r1 && cur.1 >= af.range.c1 && cur.1 <= af.range.c2 {
+                    {
+                        if self.wb.sheet().filter_button(cur.0, cur.1).is_some() {
                             let (x, y) = self.layout.col_pos(cur.1).map(|(x, w)| (x + w, 0.0)).unwrap_or((100.0, 0.0));
                             let yy = self.layout.row_pos(cur.0).map(|(y, h)| y + h).unwrap_or(0.0) + y + 160.0;
                             self.open_filter_popup(cur.0, cur.1, x + 40.0, yy);
@@ -163,6 +178,9 @@ impl App {
         }
         if key_is(t, Key::Tab) || key_is(t, Key::Backtab) {
             let back = shift || key_is(t, Key::Backtab);
+            if !back && self.table_tab() {
+                return true;
+            }
             self.cycle_in_selection(0, if back { -1 } else { 1 });
             return true;
         }
@@ -235,6 +253,9 @@ impl App {
                     ("f11", _, true) => self.command("new-sheet"),
                     ("f11", false, false) => self.command("chart-sheet"),
                     ("f12", _, _) => self.command("save-as"),
+                    ("f3", true, false) => self.command("name-manager"),
+                    ("f3", true, true) => self.command("names-create"),
+                    ("f3", false, false) => self.open_menu("names", 110.0, 180.0),
                     ("f3", false, true) => self.command("insert-function"),
                     ("f1", true, _) => self.command("toggle-ribbon"),
                     _ => {}
@@ -296,7 +317,9 @@ impl App {
                 ("'", false, false) => Some("copy-formula-above"),
                 ("\"", _, false) | ("'", true, false) => Some("copy-value-above"),
                 ("u", true, false) => Some("toggle-fbar-size"),
-                ("k", false, false) | ("t", false, false) | ("e", false, false) => Some("unsupported"),
+                ("t", false, false) | ("l", false, false) => Some("table-insert"),
+                ("k", false, false) => Some("link"),
+                ("e", false, false) => Some("flash-fill"),
                 _ => None,
             };
             if let Some(c) = cmd {
@@ -374,12 +397,15 @@ impl App {
             ("HBD", "border-top_bottom"),
             ("HBU", "border-top_double_bottom"),
             ("HH", "palette:fill"),
+            ("HJ", "cell-styles"),
             ("HF", "*"),
             ("HFC", "palette:font"),
             ("HFG", "font-grow"),
             ("HFK", "font-shrink"),
             ("HFN", "format-cells:font"),
             ("HFD", "*"),
+            ("WE", "*"),
+            ("WEF", "focus-cell"),
             ("HFDF", "find"),
             ("HFDR", "replace"),
             ("HFDG", "goto"),
@@ -534,28 +560,79 @@ impl App {
             return true;
         }
         if key_is(t, Key::Escape) {
-            self.command("dialog-cancel");
+            self.command(match &*dialog {
+                "name-edit" => "name-cancel",
+                "settings" => "set-cancel",
+                "import" => "import-cancel",
+                _ => "dialog-cancel",
+            });
             return true;
+        }
+        if dialog == "function" {
+            for (k, by) in [(Key::UpArrow, -1), (Key::DownArrow, 1), (Key::PageUp, -15), (Key::PageDown, 15)] {
+                if key_is(t, k) {
+                    self.fn_step(by);
+                    return true;
+                }
+            }
+        }
+        if dialog == "name-manager" {
+            let __ui = self.ui();
+            let d = __ui.global::<Dlg>();
+            if key_is(t, Key::UpArrow) {
+                d.set_nm_sel((d.get_nm_sel() - 1).max(0));
+                return true;
+            }
+            if key_is(t, Key::DownArrow) {
+                d.set_nm_sel((d.get_nm_sel() + 1).min(slint::Model::row_count(&d.get_nm_rows()) as i32 - 1));
+                return true;
+            }
+            if key_is(t, Key::Delete) {
+                self.command("name-delete");
+                return true;
+            }
         }
         if key_is(t, Key::Return) {
             let ok = match dialog {
                 "paste-special" => "ps-ok",
                 "goto" => "goto-ok",
+                "slicer-list" => "slicer-list-ok",
+                "slicer-settings" => "slicer-settings-ok",
                 "format-cells" => "fc-ok",
+                "cell-style" => "cs-ok",
                 "sort" => "sort-ok",
                 "dedupe" => "dd-ok",
                 "text-to-columns" => {
                     if self.ui().global::<Dlg>().get_tc_step() < 3 { "tc-next" } else { "tc-ok" }
                 }
-                "cond-format" => "cf-ok",
+                "cond-format" => "ce-ok",
+                "cond-quick" => "cq-ok",
+                "cond-manage" => "cm-ok",
                 "insert-cells" => "insert-ok",
                 "delete-cells" => "delete-ok",
                 "input" => "input-ok",
                 "pivot-create" => "pc-ok",
+                "table-create" => "table-ok",
+                "name-edit" => "name-ok",
+                "names-create" => "names-create-ok",
+                "name-manager" => "name-edit",
                 "pivot-field" => "pf-ok",
-                "message" => "msg-ok",
+                "pivot-filter" => "pvf-ok",
+                "pivot-calc" => "pvc-add",
+                "pivot-group" => "pvb-ok",
+                "pivot-layout" => "pvl-ok",
+                // the highlighted button
+                "message" => match self.ui().global::<Dlg>().get_msg_buttons() {
+                    3 => "msg-save",
+                    4 => "msg-saveas",
+                    _ => "msg-ok",
+                },
                 "find" => "find-next",
+                "import" => "import-ok",
+                "settings" => "set-ok",
+                "spelling" => "spelling-scan",
                 "function" => "fn-ok",
+                "sheet-move" => "sheet-move-ok",
                 "filter" => "flt-ok",
                 "sheets" => "sheets-ok",
                 "file" => "fd-ok",
@@ -578,6 +655,7 @@ impl App {
                 "u" => d.set_ps_what(4),
                 "h" => d.set_ps_what(5),
                 "w" => d.set_ps_what(6),
+                "n" => d.set_ps_what(8),
                 "o" => d.set_ps_op(0),
                 "d" => d.set_ps_op(1),
                 "s" => d.set_ps_op(2),
@@ -625,6 +703,9 @@ impl App {
                     break;
                 }
                 if (dr != 0 && sh.row_hidden(r as u32)) || (dc != 0 && sh.col_hidden(c as u32)) {
+                    continue;
+                }
+                if !extend && !tabula::protect::selectable(&self.wb, self.wb.active, r as u32, c as u32) {
                     continue;
                 }
                 if !extend {
@@ -678,6 +759,13 @@ impl App {
         let sel = self.sel();
         let (r, c) = self.cursor();
         if sel.rows() == 1 && sel.cols() == 1 {
+            // Tab goes from one cell that can be changed to the next on a protected sheet
+            if dc != 0 && self.wb.sheet().protected() {
+                if let Some(to) = self.next_unlocked(dc < 0) {
+                    self.go(to, false);
+                    return;
+                }
+            }
             self.move_by(dr, dc, false, false);
             return;
         }
@@ -721,18 +809,34 @@ impl App {
         self.begin_edit_at(mode, initial, false);
     }
 
+    /// Editing started by a click in the formula bar: the caret (or a drag selection) stays
+    /// where the click put it.
+    pub fn begin_edit_keep_caret(&mut self) {
+        self.begin_edit_inner(EditMode::Edit, None, true, false);
+    }
+
     pub fn begin_edit_at(&mut self, mode: EditMode, initial: Option<String>, in_bar: bool) {
+        self.begin_edit_inner(mode, initial, in_bar, true);
+    }
+
+    fn begin_edit_inner(&mut self, mode: EditMode, initial: Option<String>, in_bar: bool, caret_to_end: bool) {
         if self.pivot_blocks_edit() {
             self.refresh();
             return;
         }
         let si = self.wb.active;
         let (r, c) = self.cursor();
+        if tabula::protect::locked(&self.wb, si, r, c) {
+            self.refuse();
+            return;
+        }
         self.ensure_visible(r, c);
         let text = match initial {
             Some(t) => t,
+            None if tabula::protect::formula_hidden(&self.wb, si, r, c) => String::new(),
             None => self.wb.input_text(si, r, c),
         };
+        self.drag = Drag::None;
         self.edit = Some(Edit { sheet: si, r, c, mode, in_bar, point: None });
         self.status.clear();
         let ui = self.ui();
@@ -742,6 +846,9 @@ impl App {
         st.set_edit_in_bar(in_bar);
         self.refresh();
         let st = ui.global::<State>();
+        if !caret_to_end {
+            return;
+        }
         st.set_edit_focus_serial(st.get_edit_focus_serial() + 1);
         st.set_edit_caret(text.len() as i32);
         st.set_edit_caret_serial(st.get_edit_caret_serial() + 1);
@@ -753,6 +860,8 @@ impl App {
 
     pub fn commit_edit(&mut self, dr: i32, dc: i32, fill_selection: bool) {
         let Some(e) = self.edit.take() else { return };
+        self.flash = None;
+        self.flash_no = None;
         let text = self.edit_text();
         let text = autoclose_parens(&text);
         // validate formula
@@ -789,6 +898,11 @@ impl App {
             }
         }
         self.wb.active = e.sheet;
+        // tables take in what's typed beside them, and fill a column with a formula
+        tabula::tables::sync_headings(&mut self.wb);
+        if !fill_selection && !text.is_empty() && !self.wb.sheets[e.sheet].protected() {
+            tabula::tables::after_entry(&mut self.wb, e.sheet, Range::cell(e.r, e.c));
+        }
         self.after_change();
         if self.wb.manual_calc {
             // Manual calculation: a new formula still shows its own result, as in Excel
@@ -820,6 +934,7 @@ impl App {
         self.refresh();
         // data validation: an entry that breaks the cell's rule brings up its alert
         if !fill_selection {
+            self.link_typed(e.sheet, e.r, e.c, &text);
             self.validate_entry(e.sheet, e.r, e.c, &text, e.in_bar);
         }
     }
@@ -828,6 +943,8 @@ impl App {
         if let Some(e) = self.edit.take() {
             self.wb.active = e.sheet;
         }
+        self.flash = None;
+        self.flash_no = None;
         let __ui = self.ui();
         let st = __ui.global::<State>();
         st.set_editing(false);
@@ -839,6 +956,9 @@ impl App {
     /// Excel widens a default-width column when a date or formatted number won't fit.
     pub fn widen_for_numbers(&mut self, r1: u32, r2: u32, c1: u32, c2: u32) {
         let si = self.wb.active;
+        if !self.wb.sheet().may(tabula::protect::Allow::FormatColumns) {
+            return;
+        }
         for c in c1..=c2.min(c1 + 200) {
             if self.wb.sheet().col_widths.contains_key(&c) {
                 continue;
@@ -853,10 +973,10 @@ impl App {
                     }
                     let size = st.font_size as f32 / 10.0 * 96.0 / 72.0;
                     let txt = self.wb.display(si, r, c).text;
-                    need = need.max(super::render::text_width(&txt, size, st.bold) + 6.0);
+                    need = need.max(super::render::measure(&txt, &st.font_name, size, st.bold, st.italic) + 6.0);
                 }
             }
-            if need > tabula::workbook::DEFAULT_COL_WIDTH {
+            if need > self.wb.sheet().def_col_width.unwrap_or(tabula::workbook::DEFAULT_COL_WIDTH) {
                 self.wb.sheet_mut().col_widths.insert(c, need.ceil());
             }
         }
@@ -864,15 +984,39 @@ impl App {
 
     /// Recalculate and re-apply filters after a data change.
     pub fn after_change(&mut self) {
-        self.wb.recalc();
-        self.recheck_circles();
+        if self.guard() {
+            return;
+        }
+        tabula::tables::sync_headings(&mut self.wb);
+        self.tidy_slicers();
         self.wb.dirty = true;
+        self.run_calc(super::calc::CalcKind::Auto);
         self.marquee = self.marquee && self.clip.as_ref().map(|c| !c.cut).unwrap_or(false);
     }
 
     pub fn on_edit_key(&mut self, t: &str, m: Mods) -> bool {
         let Some(e) = self.edit.clone() else { return false };
         let caret = self.ui().global::<State>().get_edit_cursor().max(0) as usize;
+        if !m.ctrl && !m.alt && !m.shift {
+            for (k, name) in [(Key::UpArrow, "up"), (Key::DownArrow, "down"), (Key::Tab, "tab"), (Key::Escape, "esc")] {
+                if key_is(t, k) && self.hint_key(name) {
+                    return true;
+                }
+            }
+        }
+        if key_is(t, Key::Return) && !m.ctrl && !m.alt && !m.shift && self.flash_accept() {
+            return true;
+        }
+        if key_is(t, Key::Escape) && self.flash_refuse() {
+            return true;
+        }
+        if m.ctrl && !m.alt && !m.shift && t.eq_ignore_ascii_case("e") {
+            self.commit_edit(0, 0, false);
+            if self.edit.is_none() {
+                self.command("flash-fill");
+            }
+            return true;
+        }
         if key_is(t, Key::Return) {
             if m.alt {
                 // newline inside the cell
@@ -890,11 +1034,21 @@ impl App {
             return true;
         }
         if key_is(t, Key::Tab) || key_is(t, Key::Backtab) {
-            self.commit_edit(0, if m.shift || key_is(t, Key::Backtab) { -1 } else { 1 }, false);
+            let back = m.shift || key_is(t, Key::Backtab);
+            // in a table's last cell, Tab goes to a new row
+            let last = !back && self.wb.sheets[e.sheet].table_at(e.r, e.c).is_some_and(|t| e.r == t.data().r2 && e.c == t.range.c2);
+            self.commit_edit(0, if last { 0 } else if back { -1 } else { 1 }, false);
+            if last && self.edit.is_none() {
+                self.table_tab();
+            }
             return true;
         }
         if key_is(t, Key::Escape) {
             self.cancel_edit();
+            return true;
+        }
+        if key_is(t, Key::F3) && !m.ctrl && !m.shift {
+            self.open_menu("names", 110.0, 180.0);
             return true;
         }
         if key_is(t, Key::F4) && !m.ctrl {
@@ -989,6 +1143,8 @@ impl App {
         if was || !self.formula_refs.is_empty() {
             self.render_grid();
         }
+        self.update_hints();
+        self.update_flash();
     }
 
     // -----------------------------------------------------------------------
@@ -1031,6 +1187,9 @@ impl App {
             }
             return;
         }
+        if matches!(kind, "down" | "right") && self.slicer_ui.sel.take().is_some() {
+            self.refresh();
+        }
         if matches!(kind, "down" | "right") && self.sel_chart.is_some() && self.ref_pick.is_none() {
             self.sel_chart = None;
             self.refresh();
@@ -1048,8 +1207,8 @@ impl App {
             "down" => {
                 // AutoFilter drop-down buttons in the header row
                 if self.edit.is_none() {
-                    if let Some(af) = self.wb.sheet().autofilter.clone() {
-                        if r == af.range.r1 && c >= af.range.c1 && c <= af.range.c2 {
+                    {
+                        if self.wb.sheet().filter_button(r, c).is_some() {
                             let z = self.wb.sheet().zoom;
                             if let (Some((cx, cw)), Some((ry, rh))) = (self.layout.col_pos(c), self.layout.row_pos(r)) {
                                 if x >= cx + cw - 18.0 * z.max(1.0) && y >= ry + rh - 18.0 {
@@ -1063,6 +1222,21 @@ impl App {
                             }
                         }
                     }
+                }
+                if self.edit.is_none() && self.pivot_arrow(r, c).is_some() {
+                    if let (Some((cx, cw)), Some((ry, rh))) = (self.layout.col_pos(c), self.layout.row_pos(r)) {
+                        if x >= cx + cw - 18.0 && y >= ry + rh - 18.0 {
+                            let (ax, ay) = { let ui = self.ui(); let st = ui.global::<State>(); (st.get_grid_abs_x(), st.get_grid_abs_y()) };
+                            self.open_pivot_arrow(r, c, ax + cx, ay + ry + rh);
+                            self.refresh();
+                            return;
+                        }
+                    }
+                }
+                if self.edit.is_none() && self.pivot_button_hit(r, c, x) {
+                    self.pivot_toggle_at(r, c);
+                    self.refresh();
+                    return;
                 }
                 // pointing at cells while editing a formula
                 if let Some(e) = self.edit.clone() {
@@ -1091,12 +1265,18 @@ impl App {
                     }
                     self.commit_edit(0, 0, false);
                 }
+                self.link_press = if ctrl || shift || self.painter.is_some() || self.ref_pick.is_some() { None } else { self.link_under(x, y).map(|l| (l.0, l.1, std::time::Instant::now())) };
                 if ctrl && !shift {
                     self.begin_area();
                 }
                 if shift {
                     self.wb.sheet_mut().sel_end = (r, c);
                 } else {
+                    let (mr, mc) = self.wb.sheet().merge_at(r, c).map(|m| (m.r1, m.c1)).unwrap_or((r, c));
+                    if !tabula::protect::selectable(&self.wb, self.wb.active, mr, mc) {
+                        self.link_press = None;
+                        return;
+                    }
                     self.select_cell(r, c);
                 }
                 self.drag = Drag::Cells;
@@ -1191,6 +1371,14 @@ impl App {
                     }
                 }
                 self.drag = Drag::None;
+                // a click on a linked cell follows the link; holding the button down selects it
+                if let Some((lr, lc, t)) = self.link_press.take() {
+                    if t.elapsed().as_millis() < 700 && self.edit.is_none() && self.link_under(x, y).is_some_and(|l| (l.0, l.1) == (lr, lc)) {
+                        if let Some((_, _, l)) = self.link_under(x, y) {
+                            self.follow_link(&l);
+                        }
+                    }
+                }
                 self.refresh();
             }
             "double" if self.edit.is_none() && self.hover_kind(x, y) == 3 => {
@@ -1206,7 +1394,11 @@ impl App {
                 self.drag = Drag::None;
                 if self.edit.is_none() && self.pivot_at(self.wb.active, r, c).is_some() {
                     self.select_cell(r, c);
-                    self.command("pivot-details");
+                    // (on the button itself, each click has done its work already)
+                    if !self.pivot_button_hit(r, c, x) && !self.pivot_toggle_at(r, c) {
+                        self.command("pivot-details");
+                    }
+                    self.refresh();
                     return;
                 }
                 if self.edit.is_none() {
@@ -1354,6 +1546,9 @@ impl App {
                 return 1;
             }
         }
+        if self.painter.is_none() && self.link_under(x, y).is_some() {
+            return 6;
+        }
         0
     }
 
@@ -1365,6 +1560,31 @@ impl App {
         let cur = self.cursor();
         self.set_selection((out.r1, out.c1), (out.r2, out.c2), if out.contains(cur.0, cur.1) { cur } else { (out.r1, out.c1) });
         self.after_change();
+    }
+
+    /// What's said beside the pointer while cells are dragged.
+    pub fn drag_tip(&self) -> String {
+        match (&self.drag, self.ghost) {
+            // the rows or columns it adds (or, dragging back, leaves)
+            (Drag::Fill { src }, Some(g)) if g != *src => {
+                if g.rows() == src.rows() {
+                    counted(if g.cols() > src.cols() { g.cols() - src.cols() } else { g.cols() }, "column")
+                } else {
+                    counted(if g.rows() > src.rows() { g.rows() - src.rows() } else { g.rows() }, "row")
+                }
+            }
+            (Drag::Move { src, .. }, Some(g)) if g != *src => g.to_a1(),
+            (Drag::Cells | Drag::Point, _) => {
+                let s = self.sel();
+                match (s.rows(), s.cols()) {
+                    (1, 1) => String::new(),
+                    (r, 1) => counted(r, "row"),
+                    (1, c) => counted(c, "column"),
+                    (r, c) => format!("{} × {}", counted(r, "row"), counted(c, "column")),
+                }
+            }
+            _ => String::new(),
+        }
     }
 
     pub fn finish_move(&mut self) {
@@ -1384,6 +1604,9 @@ impl App {
     // Headers: select / resize
     // -----------------------------------------------------------------------
     pub fn near_border(&self, is_col: bool, pos: f32) -> Option<(u32, f32, f32)> {
+        if !self.wb.sheet().may(if is_col { tabula::protect::Allow::FormatColumns } else { tabula::protect::Allow::FormatRows }) {
+            return None;
+        }
         if is_col {
             self.layout.cols.iter().find(|(_, x, w)| (pos - (x + w)).abs() <= 4.0).map(|(c, x, w)| (*c, *x, *w))
         } else {
@@ -1436,6 +1659,9 @@ impl App {
                     st.set_resize_vertical(is_col);
                     st.set_resize_pos(pos);
                     st.set_resize_label(resize_label(is_col, size / zoom).into());
+                    return;
+                }
+                if !self.wb.sheet().may(tabula::protect::Allow::SelectLocked) {
                     return;
                 }
                 if is_col {
@@ -1608,7 +1834,8 @@ impl App {
             }
             let size = st.font_size as f32 / 10.0 * 96.0 / 72.0;
             let longest = f.text.split('\n').map(|l| super::render::measure(l, &st.font_name, size, st.bold, st.italic)).fold(0.0f32, f32::max);
-            let w = longest + 9.0 + st.indent as f32 * 9.0;
+            let button = self.pivot_button_room(r, c) + if self.pivot_arrow(r, c).is_some() { 14.0 } else { 0.0 };
+            let w = longest + 9.0 + st.indent as f32 * 9.0 + button;
             best = best.max(w);
         }
         let sh = self.wb.sheet_mut();
@@ -1619,12 +1846,75 @@ impl App {
         }
     }
 
+    /// The height a row's fonts and wrapped text need, as Excel has it.
+    fn font_height(&self, r: u32) -> f32 {
+        let sh = self.wb.sheet();
+        let mut best = sh.def_row_height.unwrap_or(tabula::workbook::DEFAULT_ROW_HEIGHT);
+        for ((_, c), cell) in sh.row_cells(r, 0, MAX_COLS - 1) {
+            let st = self.wb.style(cell.style);
+            if sh.merge_at(r, *c).is_some() || sh.col_hidden(*c) {
+                continue;
+            }
+            let line = (st.font_size as f32 * 0.172).ceil();
+            best = best.max(line);
+            if st.wrap {
+                let text = self.wb.display(self.wb.active, r, *c).text;
+                let size = st.font_size as f32 / 10.0 * 96.0 / 72.0;
+                let w = (sh.col_width(*c) - 6.0 - st.indent as f32 * 9.0).max(10.0);
+                let lines: usize = text.split('\n').map(|l| super::render::wrap_line_count(l, &st.font_name, size, st.bold, st.italic, w)).sum();
+                if lines > 1 {
+                    best = best.max((line * lines as f32 + 2.0).min(546.0));
+                }
+            }
+        }
+        best
+    }
+
+    /// The selected rows whose height nobody has set, with what it is now: taken before a change
+    /// of format, for `fit_rows` after it.
+    pub fn rows_to_fit(&self) -> Vec<(u32, f32)> {
+        let sh = self.wb.sheet();
+        let mut out: Vec<(u32, f32)> = vec![];
+        // (rows past the last one used have nothing to fit)
+        let last = sh.cells.keys().map(|k| k.0).max().unwrap_or(0);
+        for a in self.sel_areas() {
+            let end = a.r2.min(last);
+            if a.r1 > end || end - a.r1 > 5000 {
+                continue;
+            }
+            for r in a.r1..=end {
+                let h = self.font_height(r);
+                if sh.row_heights.get(&r).is_none_or(|x| (x - h).abs() < 0.5) {
+                    out.push((r, h));
+                }
+            }
+        }
+        out
+    }
+
+    /// Rows grow (or go back) with the size of their fonts, as Excel's do.
+    pub fn fit_rows(&mut self, before: Vec<(u32, f32)>) {
+        for (r, was) in before {
+            let h = self.font_height(r);
+            if h == was {
+                continue;
+            }
+            let sh = self.wb.sheet_mut();
+            if h == sh.def_row_height.unwrap_or(tabula::workbook::DEFAULT_ROW_HEIGHT) {
+                sh.row_heights.remove(&r);
+            } else {
+                sh.row_heights.insert(r, h);
+            }
+        }
+    }
+
     /// Fit a row to its wrapped text. Rows without wrapped text go back to the standard
     /// height (taller only if a cell's font needs it).
     pub fn autofit_row(&mut self, r: u32) {
         let si = self.wb.active;
         let sh = self.wb.sheet();
-        let mut best: f32 = tabula::workbook::DEFAULT_ROW_HEIGHT;
+        let std_h = sh.def_row_height.unwrap_or(tabula::workbook::DEFAULT_ROW_HEIGHT);
+        let mut best: f32 = std_h;
         let cells: Vec<u32> = sh.row_cells(r, 0, MAX_COLS - 1).map(|((_, c), _)| *c).collect();
         for c in cells {
             if sh.merge_at(r, c).is_some() || sh.col_hidden(c) {
@@ -1649,7 +1939,7 @@ impl App {
             best = best.max(lines * line_h + 5.0);
         }
         let sh = self.wb.sheet_mut();
-        if (best - tabula::workbook::DEFAULT_ROW_HEIGHT).abs() < 0.5 {
+        if (best - std_h).abs() < 0.5 {
             sh.row_heights.remove(&r);
         } else {
             sh.row_heights.insert(r, best.ceil());
@@ -1692,6 +1982,11 @@ fn autoclose_parens(s: &str) -> String {
         }
     }
     if depth > 0 && !in_str { format!("{}{}", s, ")".repeat(depth as usize)) } else { s.to_string() }
+}
+
+/// "1 row", "3 columns".
+fn counted(k: u32, one: &str) -> String {
+    format!("{} {}{}", k, one, if k == 1 { "" } else { "s" })
 }
 
 /// Target range while dragging the fill handle from `src` to cell (r, c).

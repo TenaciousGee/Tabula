@@ -18,7 +18,8 @@ use crate::address::{MAX_ROWS, Range};
 use crate::value::{Value, XlError};
 use crate::workbook::Workbook;
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+// a quicker hash than the standard one: these tables hold an entry per formula
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
 /// Ranges this wide (in columns) are listed per column in the reverse index.
@@ -45,9 +46,9 @@ impl FRefs {
 }
 
 /// The references of a formula, with sheet names resolved to positions.
-pub fn formula_refs(wb: &Workbook, sheet: usize, e: &Expr) -> FRefs {
+pub fn formula_refs(wb: &Workbook, at: Key, e: &Expr) -> FRefs {
     let mut out = FRefs::default();
-    walk(wb, sheet, e, &mut out);
+    walk(wb, at, e, &mut out);
     out
 }
 
@@ -59,7 +60,8 @@ fn ref_sheet(wb: &Workbook, sheet: usize, name: &Option<String>) -> Option<usize
     }
 }
 
-fn walk(wb: &Workbook, sheet: usize, e: &Expr, out: &mut FRefs) {
+fn walk(wb: &Workbook, at: Key, e: &Expr, out: &mut FRefs) {
+    let sheet = at.0;
     match e {
         Expr::Ref(r) => {
             if !r.invalid {
@@ -68,6 +70,21 @@ fn walk(wb: &Workbook, sheet: usize, e: &Expr, out: &mut FRefs) {
                 }
             }
         }
+        Expr::Table(t) => out.refs.extend(crate::tables::resolve(wb, t, at)),
+        Expr::Name(n) => match crate::names::lookup(wb, sheet, n) {
+            Some(d) => {
+                // what the name's own definition reads (one that goes round in circles stops here)
+                thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+                if DEPTH.get() < 30 {
+                    DEPTH.set(DEPTH.get() + 1);
+                    if let Some(e) = d.at(at.1, at.2) {
+                        walk(wb, at, &e, out);
+                    }
+                    DEPTH.set(DEPTH.get() - 1);
+                }
+            }
+            None => out.refs.extend(crate::tables::resolve_name(wb, n)),
+        },
         Expr::Range(a, b) => {
             if let (Expr::Ref(x), Expr::Ref(y)) = (a.as_ref(), b.as_ref()) {
                 if let (Some(s1), Some(s2)) = (ref_sheet(wb, sheet, &x.sheet), ref_sheet(wb, sheet, &y.sheet).or(ref_sheet(wb, sheet, &x.sheet))) {
@@ -81,18 +98,24 @@ fn walk(wb: &Workbook, sheet: usize, e: &Expr, out: &mut FRefs) {
             // a range built by a function (e.g. A1:INDEX(...)) can reach anywhere
             out.dynamic = true;
             out.volatile = true;
-            walk(wb, sheet, a, out);
-            walk(wb, sheet, b, out);
+            walk(wb, at, a, out);
+            walk(wb, at, b, out);
         }
-        Expr::Neg(x) | Expr::Pct(x) => walk(wb, sheet, x, out),
+        Expr::Call(f, args) => {
+            walk(wb, at, f, out);
+            for a in args {
+                walk(wb, at, a, out);
+            }
+        }
+        Expr::Neg(x) | Expr::Pct(x) => walk(wb, at, x, out),
         Expr::Bin(_, a, b) => {
-            walk(wb, sheet, a, out);
-            walk(wb, sheet, b, out);
+            walk(wb, at, a, out);
+            walk(wb, at, b, out);
         }
         Expr::Array(rows) => {
             for row in rows {
                 for x in row {
-                    walk(wb, sheet, x, out);
+                    walk(wb, at, x, out);
                 }
             }
         }
@@ -107,7 +130,7 @@ fn walk(wb: &Workbook, sheet: usize, e: &Expr, out: &mut FRefs) {
                 out.dynamic = true;
             }
             for a in args {
-                walk(wb, sheet, a, out);
+                walk(wb, at, a, out);
             }
         }
         _ => {}
@@ -134,17 +157,29 @@ fn sheet_names(wb: &Workbook) -> Vec<String> {
 impl Graph {
     pub fn build(wb: &Workbook) -> Graph {
         let mut g = Graph { names: sheet_names(wb), ..Default::default() };
-        for (si, sh) in wb.sheets.iter().enumerate() {
-            for ((r, c), cell) in sh.cells.iter() {
-                if let Some(ast) = &cell.ast {
-                    g.register((si, *r, *c), formula_refs(wb, si, ast));
-                }
-            }
-        }
+        // each formula's references are worked out on every thread, then indexed in order
+        let formulas: Vec<(Key, &Arc<crate::formula::Expr>)> = wb
+            .sheets
+            .iter()
+            .enumerate()
+            .flat_map(|(si, sh)| sh.cells.iter().filter_map(move |((r, c), cell)| cell.ast.as_ref().map(|a| ((si, *r, *c), a))))
+            .collect();
+        let refs: Vec<(Key, Arc<FRefs>)> = formulas.par_iter().with_min_len(256).map(|(k, ast)| (*k, Arc::new(formula_refs(wb, *k, ast)))).collect();
+        // the two large tables are filled side by side
+        let (by_formula, ()) = rayon::join(
+            || refs.iter().map(|(k, f)| (*k, f.clone())).collect::<HashMap<_, _>>(),
+            || refs.iter().for_each(|(k, f)| g.index(*k, f)),
+        );
+        g.refs = by_formula;
         g
     }
 
     fn register(&mut self, k: Key, f: FRefs) {
+        self.index(k, &f);
+        self.refs.insert(k, Arc::new(f));
+    }
+
+    fn index(&mut self, k: Key, f: &FRefs) {
         for (s, rg) in &f.refs {
             if rg.r1 == rg.r2 && rg.c1 == rg.c2 {
                 self.single.entry((*s, rg.r1, rg.c1)).or_default().push(k);
@@ -163,14 +198,13 @@ impl Graph {
         if f.dynamic {
             self.dynamic.insert(k);
         }
-        self.refs.insert(k, Arc::new(f));
     }
 
     /// Bring one cell's entry up to date. Old index entries are left in place and skipped when
     /// looked up (they no longer match the formula's references).
     fn sync(&mut self, wb: &Workbook, k: Key) {
         let (s, r, c) = k;
-        let new = wb.sheets[s].get(r, c).and_then(|cell| cell.ast.as_ref()).map(|ast| formula_refs(wb, s, ast));
+        let new = wb.sheets[s].get(r, c).and_then(|cell| cell.ast.as_ref()).map(|ast| formula_refs(wb, k, ast));
         match new {
             Some(f) => {
                 if self.refs.get(&k).map(|old| **old == f).unwrap_or(false) {
@@ -193,17 +227,32 @@ impl Graph {
     }
 
     /// Formulas reading any of these cells (cells grouped by sheet and column, rows sorted).
-    fn dependents(&self, cells: &HashMap<(usize, u32), Vec<u32>>, out: &mut Vec<Key>) {
+    /// Used for the many rounds of one search: range entries that have already been reported
+    /// aren't looked at again, so following a chain of 100,000 formulas
+    /// (a running balance) beside formulas over whole columns doesn't rescan every column entry
+    /// at each step.
+    fn dependents_with(&self, cells: &HashMap<(usize, u32), Vec<u32>>, out: &mut Vec<Key>, walk: &mut DepWalk) {
         for (&(s, c), rows) in cells {
-            for &r in rows {
-                if let Some(v) = self.single.get(&(s, r, c)) {
-                    for d in v {
-                        if self.live(d, s, r, c) {
-                            out.push(*d);
+            if let Some(v) = self.cols.get(&(s, c)) {
+                if walk.seen.contains(&(s, c)) || v.len() < 64 {
+                    // looked at before (or few entries): use (or build) the column's interval index
+                    if v.len() >= 64 {
+                        let st = walk.stab.entry((s, c)).or_insert_with(|| Stab::new(v));
+                        for &r in rows {
+                            st.take(r, &mut |d| {
+                                if self.live(&d, s, r, c) {
+                                    out.push(d);
+                                }
+                            });
                         }
+                        self.single_dependents(s, c, rows, out);
+                        continue;
                     }
+                } else {
+                    walk.seen.insert((s, c));
                 }
             }
+            self.single_dependents(s, c, rows, out);
             if let Some(v) = self.cols.get(&(s, c)) {
                 for &(r1, r2, d) in v {
                     let i = rows.partition_point(|x| *x < r1);
@@ -213,17 +262,82 @@ impl Graph {
                 }
             }
         }
-        for (s, rg, d) in &self.wide {
-            'w: for c in rg.c1..=rg.c2 {
-                if let Some(rows) = cells.get(&(*s, c)) {
+        // ranges wider than a few columns (whole rows, a year of weekly columns): each is checked
+        // only against the changed columns of its own sheet that fall inside it, and once it has
+        // been reported it isn't looked at again in this search
+        if self.wide.is_empty() {
+            return;
+        }
+        if walk.wide_done.len() != self.wide.len() {
+            walk.wide_done = vec![false; self.wide.len()];
+            let mut by_sheet: HashMap<usize, Vec<usize>> = HashMap::default();
+            for (wi, (s, _, _)) in self.wide.iter().enumerate() {
+                by_sheet.entry(*s).or_default().push(wi);
+            }
+            walk.wide_by_sheet = by_sheet;
+        }
+        let mut qcols: HashMap<usize, Vec<u32>> = HashMap::default();
+        for &(s, c) in cells.keys() {
+            qcols.entry(s).or_default().push(c);
+        }
+        for (s, cols) in qcols.iter_mut() {
+            let Some(list) = walk.wide_by_sheet.get_mut(s) else { continue };
+            cols.sort_unstable();
+            let done = &mut walk.wide_done;
+            list.retain(|&wi| {
+                if done[wi] {
+                    return false;
+                }
+                let (_, rg, d) = &self.wide[wi];
+                let a = cols.partition_point(|c| *c < rg.c1);
+                for &c in cols[a..].iter().take_while(|c| **c <= rg.c2) {
+                    let rows = &cells[&(*s, c)];
                     let i = rows.partition_point(|x| *x < rg.r1);
                     if i < rows.len() && rows[i] <= rg.r2 && self.live(d, *s, rows[i], c) {
                         out.push(*d);
-                        break 'w;
+                        done[wi] = true;
+                        return false;
                     }
                 }
-                if c - rg.c1 > 2048 && !cells.keys().any(|(ss, cc)| ss == s && *cc > c && *cc <= rg.c2) {
-                    break;
+                true
+            });
+        }
+    }
+
+    /// Whether it can be used for the workbook as it is now, once `catch_up` has been called.
+    pub fn fits(&self, wb: &Workbook) -> bool {
+        self.names == sheet_names(wb) && wb.sheets.iter().all(|s| s.cells.peek_touched().is_some())
+    }
+
+    /// Brings the workbook's record of what reads what up to date with changes that haven't been
+    /// recalculated yet (after an undo, or with calculation on Manual). They stay logged for
+    /// the next recalculation.
+    pub fn catch_up(wb: &mut Workbook) {
+        let Some(mut g) = wb.deps.0.take() else { return };
+        if g.fits(wb) {
+            for (s, sh) in wb.sheets.iter().enumerate() {
+                for (r, c) in sh.cells.peek_touched().unwrap_or_default() {
+                    g.sync(wb, (s, *r, *c));
+                }
+            }
+        }
+        wb.deps.0 = Some(g);
+    }
+
+    /// The formulas that read any of these cells (they may come up more than once).
+    pub fn readers(&self, cells: Vec<Key>) -> Vec<Key> {
+        let mut out = vec![];
+        self.dependents_with(&group(cells), &mut out, &mut DepWalk::default());
+        out
+    }
+
+    fn single_dependents(&self, s: usize, c: u32, rows: &[u32], out: &mut Vec<Key>) {
+        for &r in rows {
+            if let Some(v) = self.single.get(&(s, r, c)) {
+                for d in v {
+                    if self.live(d, s, r, c) {
+                        out.push(*d);
+                    }
                 }
             }
         }
@@ -238,14 +352,122 @@ impl Graph {
     }
 }
 
+/// Where the spill areas of dynamic-array formulas are, by sheet and column, for finding the
+/// one covering a cell or those overlapping a range without checking every spill each time.
+/// Spill areas never overlap, so in one column they're sorted both by first and by last row.
+struct SpillIndex {
+    cols: std::collections::BTreeMap<(usize, u32), Vec<(u32, u32, usize)>>,
+}
+
+impl SpillIndex {
+    fn new(anchors: &[(Key, Range)]) -> SpillIndex {
+        let mut cols: std::collections::BTreeMap<(usize, u32), Vec<(u32, u32, usize)>> = Default::default();
+        for (i, (k, rg)) in anchors.iter().enumerate() {
+            for c in rg.c1..=rg.c2.min(rg.c1 + 16_383) {
+                cols.entry((k.0, c)).or_default().push((rg.r1, rg.r2, i));
+            }
+        }
+        for v in cols.values_mut() {
+            v.sort_unstable();
+        }
+        SpillIndex { cols }
+    }
+
+    /// The spill area holding this cell.
+    fn at(&self, s: usize, r: u32, c: u32) -> Option<usize> {
+        let v = self.cols.get(&(s, c))?;
+        let p = v.partition_point(|x| x.0 <= r);
+        (p > 0 && v[p - 1].1 >= r).then(|| v[p - 1].2)
+    }
+
+    /// Spill areas overlapping a range (each once).
+    fn within(&self, s: usize, rg: &Range, out: &mut Vec<usize>) {
+        if self.cols.is_empty() {
+            return;
+        }
+        for (_, v) in self.cols.range((s, rg.c1)..=(s, rg.c2)) {
+            let a = v.partition_point(|x| x.1 < rg.r1);
+            for x in v[a..].iter().take_while(|x| x.0 <= rg.r2) {
+                out.push(x.2);
+            }
+        }
+        if out.len() > 1 {
+            out.sort_unstable();
+            out.dedup();
+        }
+    }
+}
+
+/// State kept across the rounds of one search for dependent formulas.
+#[derive(Default)]
+struct DepWalk {
+    seen: HashSet<(usize, u32)>,
+    stab: HashMap<(usize, u32), Stab>,
+    wide_done: Vec<bool>,
+    /// Wide ranges still to be reported, by sheet.
+    wide_by_sheet: HashMap<usize, Vec<usize>>,
+}
+
+/// The ranges read from one column, for finding those containing a row. Each range is reported
+/// once and then removed, so repeated queries cost O(log n) each.
+struct Stab {
+    r1: Vec<u32>,
+    dep: Vec<Key>,
+    /// Segment tree of the largest last row in each span of ranges (sorted by first row);
+    /// -1 once reported.
+    tree: Vec<i64>,
+    size: usize,
+}
+
+impl Stab {
+    fn new(entries: &[(u32, u32, Key)]) -> Stab {
+        let mut e: Vec<(u32, u32, Key)> = entries.to_vec();
+        e.sort_unstable_by_key(|x| x.0);
+        let size = e.len().next_power_of_two().max(1);
+        let mut tree = vec![-1i64; 2 * size];
+        for (i, x) in e.iter().enumerate() {
+            tree[size + i] = x.1 as i64;
+        }
+        for i in (1..size).rev() {
+            tree[i] = tree[2 * i].max(tree[2 * i + 1]);
+        }
+        Stab { r1: e.iter().map(|x| x.0).collect(), dep: e.iter().map(|x| x.2).collect(), tree, size }
+    }
+
+    /// Reports (and removes) every range containing row `r`.
+    fn take(&mut self, r: u32, f: &mut impl FnMut(Key)) {
+        let p = self.r1.partition_point(|x| *x <= r);
+        if p > 0 {
+            self.walk(1, 0, self.size, p, r as i64, f);
+        }
+    }
+
+    fn walk(&mut self, node: usize, lo: usize, hi: usize, p: usize, r: i64, f: &mut impl FnMut(Key)) {
+        if lo >= p || self.tree[node] < r {
+            return;
+        }
+        if hi - lo == 1 {
+            f(self.dep[lo]);
+            self.tree[node] = -1;
+            return;
+        }
+        let mid = (lo + hi) / 2;
+        self.walk(2 * node, lo, mid, p, r, f);
+        self.walk(2 * node + 1, mid, hi, p, r, f);
+        self.tree[node] = self.tree[2 * node].max(self.tree[2 * node + 1]);
+    }
+}
+
 /// Kept with the workbook between recalculations. Not copied with the workbook (undo copies
 /// get a fresh graph when they are next recalculated).
+/// The third part lists formulas a stopped recalculation (Esc) didn't finish: the next one
+/// calculates them too.
 #[derive(Default)]
-pub struct DepCache(pub Option<Box<Graph>>, pub Option<Box<Shared>>);
+pub struct DepCache(pub Option<Box<Graph>>, pub Option<Box<Shared>>, pub Vec<Key>);
 
 impl Clone for DepCache {
     fn clone(&self) -> Self {
-        DepCache(None, None)
+        DepCache(None, None, Vec::new())
     }
 }
 
@@ -256,7 +478,7 @@ impl std::fmt::Debug for DepCache {
 }
 
 fn group(keys: impl IntoIterator<Item = Key>) -> HashMap<(usize, u32), Vec<u32>> {
-    let mut m: HashMap<(usize, u32), Vec<u32>> = HashMap::new();
+    let mut m: HashMap<(usize, u32), Vec<u32>> = HashMap::default();
     for (s, r, c) in keys {
         m.entry((s, c)).or_default().push(r);
     }
@@ -279,9 +501,22 @@ pub enum Mode {
 
 /// Recalculate the workbook.
 pub fn recalc(wb: &mut Workbook, mode: Mode) {
+    crate::calcprogress::begin();
+    recalc_inner(wb, mode);
+    crate::names::follow_charts(wb);
+    crate::calcprogress::finish();
+}
+
+fn recalc_inner(wb: &mut Workbook, mode: Mode) {
+    let prof = crate::profiling();
+    let t_all = std::time::Instant::now();
     let names = sheet_names(wb);
+    // a recalculation stopped part way (Esc): everything is calculated next time
+    let interrupted = std::mem::take(&mut wb.calc_interrupted);
+    let owed = std::mem::take(&mut wb.deps.2);
     // sheets added, removed, renamed or moved: references may now point elsewhere
-    let mut full = mode == Mode::Full || wb.deps.0.as_ref().map(|g| g.names != names).unwrap_or(false);
+    // (after Esc, the formulas still owed are known unless the graph went with an undo)
+    let mut full = (interrupted && wb.deps.0.is_none()) || mode == Mode::Full || wb.deps.0.as_ref().map(|g| g.names != names).unwrap_or(false);
     let mut graph = match wb.deps.0.take() {
         Some(g) if !full => g,
         _ => Box::new(Graph::build(wb)),
@@ -301,12 +536,19 @@ pub fn recalc(wb: &mut Workbook, mode: Mode) {
         }
         graph.compact_if_needed(wb);
     }
+    if prof {
+        eprintln!("  graph ({}) {:.2?}", if full { "built" } else { "synced" }, t_all.elapsed());
+    }
     // cached ranges and indexes from last time, minus what the changes cover
     let mut shared = match wb.deps.1.take() {
         Some(sh) if !full => sh,
         _ => Box::new(Shared::new(wb)),
     };
+    let t = std::time::Instant::now();
     shared.invalidate(wb, &group(changed.iter().copied()));
+    if prof {
+        eprintln!("  invalidate {:.2?}", t.elapsed());
+    }
     wb.circular = false;
     wb.circular_cells.clear();
     let mut seed: Vec<Key> = match mode {
@@ -320,18 +562,35 @@ pub fn recalc(wb: &mut Workbook, mode: Mode) {
         _ => Vec::new(),
     };
     seed.extend(graph.volatile.iter().copied());
-    let prof = crate::profiling();
+    if !full {
+        seed.extend(owed);
+    }
     for round in 0..5 {
         let t = std::time::Instant::now();
-        let dirty = dirty_set(wb, &graph, &changed, &seed);
+        let stopped = |wb: &mut Workbook, graph: Box<Graph>, owed: Vec<Key>| {
+            // stopped by the user (Esc): keep the graph, and note what's still to calculate
+            wb.calc_interrupted = true;
+            wb.calc_pending = true;
+            wb.deps = DepCache(Some(graph), None, owed);
+        };
+        let Some(dirty) = dirty_set(wb, &graph, &changed, &seed) else {
+            let owed: Vec<Key> = changed.iter().chain(seed.iter()).copied().collect();
+            stopped(wb, graph, owed);
+            return;
+        };
         if prof {
             eprintln!("  dirty {} in {:.2?}", dirty.len(), t.elapsed());
         }
         if dirty.is_empty() {
             break;
         }
+        crate::calcprogress::add_total(dirty.len());
         let t = std::time::Instant::now();
-        let spill_changed = run(wb, &graph, &mut shared, dirty);
+        let owed: Vec<Key> = dirty.iter().copied().collect();
+        let Some(spill_changed) = run(wb, &graph, &mut shared, dirty) else {
+            stopped(wb, graph, owed);
+            return;
+        };
         if prof {
             eprintln!("  run {:.2?}", t.elapsed());
         }
@@ -341,13 +600,12 @@ pub fn recalc(wb: &mut Workbook, mode: Mode) {
         changed = spill_changed;
         seed.clear();
     }
-    wb.deps.0 = Some(graph);
-    wb.deps.1 = Some(shared);
+    wb.deps = DepCache(Some(graph), Some(shared), Vec::new());
 }
 
 /// Formulas to recalculate: changed formulas, the seeds, and everything depending on them.
-fn dirty_set(wb: &Workbook, g: &Graph, changed: &[Key], seed: &[Key]) -> HashSet<Key> {
-    let mut dirty: HashSet<Key> = HashSet::new();
+fn dirty_set(wb: &Workbook, g: &Graph, changed: &[Key], seed: &[Key]) -> Option<HashSet<Key>> {
+    let mut dirty: HashSet<Key> = HashSet::default();
     let is_formula = |k: &Key| wb.sheets.get(k.0).and_then(|s| s.get(k.1, k.2)).map(|c| c.formula.is_some()).unwrap_or(false);
     let mut frontier: Vec<Key> = Vec::new();
     for k in changed.iter().chain(seed.iter()) {
@@ -358,16 +616,22 @@ fn dirty_set(wb: &Workbook, g: &Graph, changed: &[Key], seed: &[Key]) -> HashSet
         }
     }
     // a cell typed into a spill area blocks it: the array formula must be recalculated
-    for &(s, r, c) in changed {
-        if let Some(sh) = wb.sheets.get(s) {
+    if wb.sheets.iter().any(|sh| !sh.spill_src.is_empty()) {
+        let by_col = group(changed.iter().copied());
+        for (s, sh) in wb.sheets.iter().enumerate() {
             for (&(ar, ac), &(rows, cols)) in sh.spill_src.iter() {
-                if r >= ar && r < ar + rows && c >= ac && c < ac + cols && dirty.insert((s, ar, ac)) {
+                let hit = (ac..ac + cols).any(|c| by_col.get(&(s, c)).is_some_and(|v| v.get(v.partition_point(|r| *r < ar)).is_some_and(|r| *r < ar + rows)));
+                if hit && dirty.insert((s, ar, ac)) {
                     frontier.push((s, ar, ac));
                 }
             }
         }
     }
+    let mut walk = DepWalk::default();
     while !frontier.is_empty() {
+        if crate::calcprogress::cancelled() {
+            return None;
+        }
         // spilled values are read through their anchor's spill area
         let mut cells: Vec<Key> = frontier.clone();
         for &(s, r, c) in &frontier {
@@ -382,7 +646,7 @@ fn dirty_set(wb: &Workbook, g: &Graph, changed: &[Key], seed: &[Key]) -> HashSet
             }
         }
         let mut found = Vec::new();
-        g.dependents(&group(cells), &mut found);
+        g.dependents_with(&group(cells), &mut found, &mut walk);
         frontier.clear();
         for d in found {
             if dirty.insert(d) {
@@ -390,7 +654,7 @@ fn dirty_set(wb: &Workbook, g: &Graph, changed: &[Key], seed: &[Key]) -> HashSet
             }
         }
     }
-    dirty
+    Some(dirty)
 }
 
 enum Task {
@@ -399,20 +663,21 @@ enum Task {
 }
 
 /// Order and calculate the dirty formulas. Returns spill cells whose value changed.
-fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -> Vec<Key> {
+fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -> Option<Vec<Key>> {
+    let t_run = std::time::Instant::now();
     let mut cells: Vec<Key> = dirty.iter().copied().collect();
     cells.sort_unstable();
     let n = cells.len();
     let idx: HashMap<Key, usize> = cells.iter().enumerate().map(|(i, k)| (*k, i)).collect();
     // dirty formulas by sheet and column, for finding those inside a range
-    let mut by_col: HashMap<(usize, u32), Vec<(u32, usize)>> = HashMap::new();
+    let mut by_col: HashMap<(usize, u32), Vec<(u32, usize)>> = HashMap::default();
     for (i, (s, r, c)) in cells.iter().enumerate() {
         by_col.entry((*s, *c)).or_default().push((*r, i));
     }
     for v in by_col.values_mut() {
         v.sort_unstable();
     }
-    let mut sheet_cols: HashMap<usize, Vec<u32>> = HashMap::new();
+    let mut sheet_cols: HashMap<usize, Vec<u32>> = HashMap::default();
     for (s, c) in by_col.keys() {
         sheet_cols.entry(*s).or_default().push(*c);
     }
@@ -421,13 +686,18 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
     }
     // nodes: formula cells, then ranges (shared by all formulas reading the same range)
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut range_node: HashMap<(usize, Range), usize> = HashMap::new();
+    let mut range_node: HashMap<(usize, Range), usize> = HashMap::default();
     let anchors: Vec<(Key, Range)> = cells
         .iter()
         .filter_map(|k| wb.sheets[k.0].spill_src.get(&(k.1, k.2)).map(|&(rows, cols)| (*k, Range::new(k.1, k.2, k.1 + rows - 1, k.2 + cols - 1))))
         .collect();
+    let spills = SpillIndex::new(&anchors);
     let empty = FRefs::default();
+    let mut found: Vec<usize> = Vec::new();
     for i in 0..n {
+        if i % 4096 == 4095 && crate::calcprogress::cancelled() {
+            return None;
+        }
         let k = cells[i];
         let f = g.refs.get(&k).map(|f| f.as_ref()).unwrap_or(&empty);
         for (s, rg) in &f.refs {
@@ -435,9 +705,11 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
                 if let Some(&j) = idx.get(&(*s, rg.r1, rg.c1)) {
                     adj[i].push(j);
                 }
-                for (a, ar) in &anchors {
-                    if a.0 == *s && ar.contains(rg.r1, rg.c1) && (a.1, a.2) != (rg.r1, rg.c1) {
-                        adj[i].push(idx[a]);
+                // a cell in another formula's spill area depends on that formula
+                if let Some(a) = spills.at(*s, rg.r1, rg.c1) {
+                    let a = anchors[a].0;
+                    if (a.1, a.2) != (rg.r1, rg.c1) {
+                        adj[i].push(idx[&a]);
                     }
                 }
                 continue;
@@ -455,11 +727,9 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
                             members.extend(v[a..].iter().take_while(|(r, _)| *r <= rg.r2).map(|(_, j)| *j));
                         }
                     }
-                    for (a, ar) in &anchors {
-                        if a.0 == *s && ar.intersect(rg).is_some() {
-                            members.push(idx[a]);
-                        }
-                    }
+                    found.clear();
+                    spills.within(*s, rg, &mut found);
+                    members.extend(found.iter().map(|&a| idx[&anchors[a].0]));
                     adj.push(members);
                     range_node.insert((*s, *rg), x);
                     x
@@ -468,9 +738,19 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
             adj[i].push(node);
         }
     }
+    let prof = crate::profiling();
+    if prof {
+        eprintln!("  links {:.2?} ({} nodes)", t_run.elapsed(), adj.len());
+    }
     let total = adj.len();
+    if crate::calcprogress::cancelled() {
+        return None;
+    }
     // strongly connected components (Tarjan, iterative); emitted precedents-first
     let sccs = tarjan(&adj);
+    if prof {
+        eprintln!("  components {:.2?} ({})", t_run.elapsed(), sccs.len());
+    }
     let mut comp = vec![0usize; total];
     for (ci, comp_nodes) in sccs.iter().enumerate() {
         for &v in comp_nodes {
@@ -478,7 +758,7 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
         }
     }
     // formulas that depend on OFFSET/INDIRECT are calculated last, on demand
-    let mut late: HashSet<usize> = HashSet::new();
+    let mut late: HashSet<usize> = HashSet::default();
     if cells.iter().any(|k| g.dynamic.contains(k)) {
         let mut rev: Vec<Vec<usize>> = vec![Vec::new(); total];
         for (v, outs) in adj.iter().enumerate() {
@@ -532,6 +812,9 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
     let mut spill_changed: Vec<Key> = Vec::new();
     let mut i = 0;
     while i < tasks.len() {
+        if crate::calcprogress::cancelled() {
+            return None;
+        }
         let lv = tasks[i].0;
         let mut j = i;
         while j < tasks.len() && tasks[j].0 == lv {
@@ -543,7 +826,7 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
             let t = std::time::Instant::now();
             let mut singles = singles;
             singles.sort_unstable();
-            let res = eval_batch(wb, shared, &singles);
+            let res = eval_batch(wb, shared, &singles)?;
             let te = t.elapsed();
             apply(wb, shared, res, &mut spill_changed);
             if crate::profiling() && singles.len() > 1000 {
@@ -559,7 +842,7 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
             let iters = if wb.iterate { wb.iterate_count.max(1) } else { 1 };
             for _ in 0..iters {
                 let before: Vec<Value> = members.iter().map(|k| wb.sheets[k.0].get(k.1, k.2).map(|c| c.value.clone()).unwrap_or_default()).collect();
-                let res = eval_batch(wb, shared, &members);
+                let res = eval_batch(wb, shared, &members)?;
                 let delta = res
                     .iter()
                     .zip(before.iter())
@@ -578,23 +861,49 @@ fn run(wb: &mut Workbook, g: &Graph, shared: &mut Shared, dirty: HashSet<Key>) -
         i = j;
     }
     if !late.is_empty() {
+        // formulas reading cells chosen at run time (OFFSET, INDIRECT) and those depending on
+        // them: calculated on demand, every thread taking every Nth one (each keeps what it has
+        // worked out, so a chain of them is never worked out more than once per thread)
         let set: HashSet<Key> = late.iter().map(|v| cells[*v]).collect();
-        let circ;
-        let res: Vec<(Key, Value, Option<Arc<Arr>>)> = {
-            let mut ev = Evaluator::new(wb);
+        let mut keys: Vec<Key> = set.iter().copied().collect();
+        keys.sort_unstable();
+        let circ = std::sync::atomic::AtomicBool::new(false);
+        let sh = Arc::new(Shared::new(wb));
+        let base = crate::calcprogress::batch_start();
+        let threads = if keys.len() < PAR_MIN { 1 } else { rayon::current_num_threads().max(1) };
+        if threads == 1 {
+            crate::calcprogress::single_thread();
+        }
+        let wbr: &Workbook = wb;
+        let part = |t: usize| -> Option<Vec<(Key, Value, Option<Arc<Arr>>)>> {
+            let mut ev = Evaluator::with_shared(wbr, sh.clone());
             ev.use_stored = true;
             ev.compute = Some(&set);
-            for k in &set {
-                ev.cell_value(k.0, k.1, k.2);
+            let mut out = Vec::with_capacity(keys.len() / threads + 1);
+            for k in keys.iter().skip(t).step_by(threads) {
+                if crate::calcprogress::cancelled() {
+                    return None;
+                }
+                let v = ev.cell_value(k.0, k.1, k.2);
+                crate::calcprogress::tick();
+                let arr = ev.arrays.borrow().get(k).cloned();
+                out.push((*k, v, arr));
             }
-            circ = ev.circular.get();
-            let arrays = ev.arrays.borrow().clone();
-            ev.computed().into_iter().filter(|(k, _)| set.contains(k)).map(|(k, v)| (k, v, arrays.get(&k).cloned())).collect()
+            if ev.circular.get() {
+                circ.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Some(out)
         };
-        wb.circular |= circ;
+        let parts: Vec<Option<Vec<(Key, Value, Option<Arc<Arr>>)>>> = if threads == 1 { vec![part(0)] } else { (0..threads).into_par_iter().map(part).collect() };
+        crate::calcprogress::batch_end(base, keys.len());
+        let mut res = Vec::with_capacity(keys.len());
+        for p in parts {
+            res.extend(p?);
+        }
+        wb.circular |= circ.load(std::sync::atomic::Ordering::Relaxed);
         apply(wb, shared, res, &mut spill_changed);
     }
-    spill_changed
+    Some(spill_changed)
 }
 
 fn tarjan(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
@@ -651,27 +960,72 @@ fn tarjan(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
 }
 
 /// Calculate formulas that don't depend on each other, against stored values, in parallel.
-fn eval_batch(wb: &Workbook, shared: &mut Shared, keys: &[Key]) -> Vec<(Key, Value, Option<Arc<Arr>>)> {
+fn eval_batch(wb: &Workbook, shared: &mut Shared, keys: &[Key]) -> Option<Vec<(Key, Value, Option<Arc<Arr>>)>> {
     let sh = Arc::new(std::mem::take(shared));
-    let res: Vec<(Key, Value, Option<Arc<Arr>>)> = if keys.len() < PAR_MIN {
-        let mut ev = Evaluator::with_shared(wb, sh.clone());
-        ev.use_stored = true;
-        keys.iter().map(|k| eval_one(&ev, *k)).collect()
-    } else {
-        keys.par_iter()
-            .with_min_len(16)
-            .map_init(
-                || {
-                    let mut ev = Evaluator::with_shared(wb, sh.clone());
-                    ev.use_stored = true;
-                    ev
-                },
-                |ev, k| eval_one(ev, *k),
-            )
-            .collect()
-    };
+    let base = crate::calcprogress::batch_start();
+    let res = eval_keys(wb, &sh, keys);
+    crate::calcprogress::batch_end(base, keys.len());
     *shared = Arc::try_unwrap(sh).unwrap_or_else(|a| Shared::with_extents(a.extents.clone()));
     res
+}
+
+/// Calculates a batch of independent formulas: one after another when they're few and quick,
+/// otherwise shared out between the threads. A cancel (Esc) stops the batch and drops its
+/// results, leaving the cells as they were.
+fn eval_keys(wb: &Workbook, sh: &Arc<Shared>, keys: &[Key]) -> Option<Vec<(Key, Value, Option<Arc<Arr>>)>> {
+    let new_ev = || {
+        let mut ev = Evaluator::with_shared(wb, sh.clone());
+        ev.use_stored = true;
+        ev
+    };
+    let mut first = None;
+    let mut rest = keys;
+    if keys.len() < PAR_MIN {
+        // a small batch: time the first formula, and share out the rest only if they'd take a while
+        crate::calcprogress::single_thread();
+        let ev = new_ev();
+        let t = std::time::Instant::now();
+        let f = eval_one(&ev, keys[0]);
+        crate::calcprogress::tick_now();
+        let slow = keys.len() > 2 && t.elapsed().as_secs_f64() * (keys.len() - 1) as f64 > 0.002;
+        if !slow {
+            let mut out = Vec::with_capacity(keys.len());
+            out.push(f);
+            for k in &keys[1..] {
+                if crate::calcprogress::cancelled() {
+                    return None;
+                }
+                out.push(eval_one(&ev, *k));
+                crate::calcprogress::tick_now();
+            }
+            return Some(out);
+        }
+        first = Some(f);
+        rest = &keys[1..];
+        crate::calcprogress::reset_threads();
+    }
+    // few formulas: report each as it finishes, and split the work as finely as possible
+    let fine = rest.len() < 4096;
+    let mut out: Vec<(Key, Value, Option<Arc<Arr>>)> = rest
+        .par_iter()
+        .with_min_len(if fine { 1 } else { 16 })
+        .map_init(new_ev, |ev, k| {
+            if crate::calcprogress::cancelled() {
+                return None;
+            }
+            let r = eval_one(ev, *k);
+            if fine {
+                crate::calcprogress::tick_now();
+            } else {
+                crate::calcprogress::tick();
+            }
+            Some(r)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if let Some(f) = first {
+        out.insert(0, f);
+    }
+    Some(out)
 }
 
 fn eval_one(ev: &Evaluator, k: Key) -> (Key, Value, Option<Arc<Arr>>) {
@@ -699,7 +1053,7 @@ fn apply(wb: &mut Workbook, shared: &mut Shared, res: Vec<(Key, Value, Option<Ar
                 }
             }
         }
-        let mut new_cells: HashMap<(u32, u32), Value> = HashMap::new();
+        let mut new_cells: HashMap<(u32, u32), Value> = HashMap::default();
         if let Some(a) = arr.filter(|a| a.rows * a.cols > 1) {
             let sh = &wb.sheets[s];
             let (rows, cols) = (a.rows as u32, a.cols as u32);
