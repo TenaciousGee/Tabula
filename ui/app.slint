@@ -1,9 +1,16 @@
-import "../assets/fonts/Inter-Regular.otf";
+import "../assets/fonts/Inter-Regular.ttf";
 import "../assets/fonts/Inter-Medium.otf";
 import "../assets/fonts/Inter-SemiBold.otf";
-import "../assets/fonts/Inter-Bold.otf";
+import "../assets/fonts/Inter-Bold.ttf";
 import "../assets/fonts/Inter-ExtraBold.otf";
-import "../assets/fonts/Inter-Italic.otf";
+import "../assets/fonts/Inter-Italic.ttf";
+import "../assets/fonts/IBMPlexSans-Regular.ttf";
+import "../assets/fonts/IBMPlexSans-Medium.ttf";
+import "../assets/fonts/IBMPlexSans-SemiBold.ttf";
+import "../assets/fonts/IBMPlexSans-Bold.ttf";
+import "../assets/fonts/IBMPlexSans-Italic.ttf";
+import "../assets/fonts/IBMPlexSans-BoldItalic.ttf";
+import "../assets/fonts/Inter-BoldItalic.ttf";
 import "../assets/fonts/Caladea-Bold.ttf";
 import "../assets/fonts/Caladea-BoldItalic.ttf";
 import "../assets/fonts/Caladea-Italic.ttf";
@@ -27,15 +34,18 @@ import "../assets/fonts/LiberationSerif-Bold.ttf";
 import "../assets/fonts/LiberationSerif-BoldItalic.ttf";
 import "../assets/fonts/LiberationSerif-Italic.ttf";
 import "../assets/fonts/LiberationSerif-Regular.ttf";
+import { TrackerWindow } from "tracker.slint";
+import { CondGallery, CondQuickDialog, CondFormatDialog, CondManageDialog } from "cond.slint";
 import { LineEdit, Button, Palette } from "std-widgets.slint";
-import { Theme, State, Api, Icon, Tip, TipArea, TooltipLayer, XScrollBar, CellVM, HeaderVM, LineVM, TabVM, OutlineVM, MenuEntryVM, CheckItemVM, SortLevelVM, RuleVM, RectVM, PaneVM, TcColVM, FileItemVM, PbpVM } from "common.slint";
+import { PalVM, CsVM, CsRowVM, Theme, State, Api, Icon, Tip, TipArea, TooltipLayer, XScrollBar, ComboLike, SmallButton, CellVM, HeaderVM, LineVM, TabVM, OutlineVM, MenuEntryVM, CheckItemVM, SwatchVM, SwatchRowVM, SortLevelVM, HintVM, ArgVM, IconVM, CfgVM, CfgRowVM, CePreview, CmRowVM, IconRowVM, NameVM, RectVM, PaneVM, TcColVM, FileItemVM, PbpVM, MenuToolVM, ToolRowVM, FormatRows } from "common.slint";
 import { Ribbon } from "ribbon.slint";
 import { Grid } from "grid.slint";
-import { Dlg, Swatches, FormatCellsDialog, SortDialog, FilterPopup, DedupeDialog, TextToColumnsDialog, PasteSpecialDialog, CondFormatDialog, CondManageDialog, FindDialog, GoToDialog, InsertDeleteDialog, MessageDialog, InputDialog, FunctionDialog, SheetListDialog, FileDialog, PivotCreateDialog, PivotFieldDialog, PrintDialog, LinksDialog, ChartFilterDialog, ValidationDialog, ValidationAlert, SettingsDialog, QatDialog, SelectDataDialog } from "dialogs.slint";
+import { Dlg, Pal, MenuToolsDialog, CellStylesPopup, CellStyleDialog, Swatches, FormatCellsDialog, SortDialog, FilterPopup, DedupeDialog, TextToColumnsDialog, PasteSpecialDialog, NameManagerDialog, NameEditDialog, LinkDialog, PasswordDialog, ProtectSheetDialog, AutoSaveDialog, NamesCreateDialog, FindDialog, GoToDialog, InsertDeleteDialog, MessageDialog, InputDialog, FunctionDialog, SheetListDialog, SheetMoveDialog, FileDialog, PivotCreateDialog, TableCreateDialog, TableStylesDialog, PivotFieldDialog, PivotFilterDialog, PivotGroupDialog, PivotLayoutDialog, PivotCalcDialog, PrintDialog, LinksDialog, ChartFilterDialog, SlicerListDialog, SlicerSettingsDialog, ValidationDialog, ValidationAlert, SettingsDialog, QatDialog, SelectDataDialog } from "dialogs.slint";
 import { PivotPane } from "pivot.slint";
+import { ImportDialog, BloatDialog, FixSpellingDialog, Dtl, ImColVM, BloatVM, FixVM } from "datatools.slint";
 import { FormatPane, Fmt, QuickFormat } from "chartfmt.slint";
 
-export { Theme, State, Api, Dlg, Fmt, CellVM, HeaderVM, LineVM, TabVM, OutlineVM, MenuEntryVM, PbpVM, CheckItemVM, SortLevelVM, RuleVM, RectVM, PaneVM, TcColVM, FileItemVM }
+export { Dtl, ImColVM, BloatVM, FixVM, PalVM, CsVM, CsRowVM, Pal, Theme, State, Api, Dlg, Fmt, CellVM, HeaderVM, LineVM, TabVM, OutlineVM, MenuEntryVM, PbpVM, CheckItemVM, SortLevelVM, HintVM, ArgVM, IconVM, CfgVM, CfgRowVM, CePreview, CmRowVM, IconRowVM, NameVM, RectVM, PaneVM, TcColVM, FileItemVM }
 
 component QatButton inherits Rectangle {
     in property <string> icon;
@@ -47,8 +57,40 @@ component QatButton inherits Rectangle {
     background: ta.has-hover && enabled ? #ffffff30 : transparent;
     opacity: enabled ? 1 : 0.45;
     // about the size of the Tabula logo beside them
-    Icon { name: root.icon; colorize: Theme.title-text; width: 21px; height: 21px; }
+    Icon { name: root.icon; plain: true; colorize: Theme.title-text; width: 21px; height: 21px; }
     ta := TipArea { tip: root.tip; tip-body: root.tip-body; enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// The Auto Save switch, before the quick links.
+component AutoSaveSwitch inherits Rectangle {
+    property <string> wait: State.autosave-minutes == 1 ? "a minute" : State.autosave-minutes + " minutes";
+    width: lay.preferred-width; height: 30px; y: 3px; border-radius: 4px;
+    background: ta.has-hover ? #ffffff30 : transparent;
+    accessible-role: switch; accessible-label: "Auto save"; accessible-checkable: true; accessible-checked: State.autosave-on;
+    accessible-action-default => { Api.command("auto-save-toggle"); }
+    lay := HorizontalLayout {
+        padding-left: 7px; padding-right: 7px; spacing: 7px;
+        Text { text: "Auto save"; font-size: 12px; color: Theme.title-text; vertical-alignment: center; }
+        Rectangle {
+            width: 32px;
+            track := Rectangle {
+                width: 32px; height: 16px; border-radius: 8px;
+                border-width: 1.2px; border-color: Theme.title-text;
+                background: State.autosave-on ? Theme.title-text : transparent;
+                animate background { duration: 120ms; }
+                Rectangle {
+                    x: State.autosave-on ? 19px : 3px; width: 10px; height: 10px; border-radius: 5px;
+                    background: State.autosave-on ? Theme.title-bg : Theme.title-text;
+                    animate x { duration: 120ms; easing: ease-out; }
+                }
+            }
+        }
+    }
+    ta := TipArea {
+        tip: State.autosave-on ? "Auto Save is on" : "Auto Save is off";
+        tip-body: (State.autosave-on ? "Changes are saved within " + root.wait + ". Click to turn it off." : "Click to have changes saved within " + root.wait + ".") + " Choose how often in File > Auto Save.";
+        clicked => { Api.command("auto-save-toggle"); }
+    }
 }
 
 component TitleBar inherits Rectangle {
@@ -58,6 +100,8 @@ component TitleBar inherits Rectangle {
         padding-left: 8px; padding-right: 8px; spacing: 2px;
         Image { source: @image-url("../assets/tabula-256.png"); width: 22px; height: 22px; y: 7px; }
         Rectangle { width: 6px; }
+        AutoSaveSwitch { }
+        Rectangle { width: 4px; }
         for b in State.qat: QatButton {
             tip: b.label; tip-body: b.shortcut; icon: b.icon;
             enabled: b.cmd == "undo" ? State.can-undo : b.cmd == "redo" ? State.can-redo : b.cmd == "filter-clear" ? State.filter-on : true;
@@ -72,6 +116,7 @@ component TitleBar inherits Rectangle {
         // the file name is in the desktop's own window bar, so it isn't repeated here
         Rectangle { horizontal-stretch: 1; }
         Text { text: State.keytips; color: #ffffffcc; font-size: 11px; vertical-alignment: center; }
+        QatButton { tip: "Options"; tip-body: "Theme, colours, what's highlighted, automatic conversions, saving and other preferences."; icon: "gear"; clicked => { Api.command("options"); } }
     }
 }
 
@@ -82,7 +127,13 @@ component FormulaBar inherits Rectangle {
     changed sel-all => { if State.edit-in-bar { bar.select-all(); } }
     changed efs => { if State.edit-in-bar { bar.focus(); } }
     property <int> cur: bar.cursor-position-byte-offset;
-    changed cur => { if State.edit-in-bar { State.edit-cursor = cur; } }
+    changed cur => {
+        if State.edit-in-bar {
+            State.edit-cursor = cur;
+            State.hint-x = root.absolute-position.x + 226px; State.hint-top = root.absolute-position.y; State.hint-y = root.absolute-position.y + root.height - 2px;
+            Api.edit-moved();
+        }
+    }
     changed caret => { if State.edit-caret >= 0 && State.edit-in-bar { bar.set-selection-offsets(State.edit-caret, State.edit-caret); } }
     // one row of formula text, and the bar's height for a number of rows
     property <length> line-h: max(15px, probe.preferred-height);
@@ -108,14 +159,19 @@ component FormulaBar inherits Rectangle {
         Rectangle {
             width: 110px; height: 24px;
             border-width: 1px; border-color: Theme.border; border-radius: 3px;
-            TipArea { tip: "Name Box"; tip-body: "Shows the selected cell. Type a reference such as B7 or A1:D20 and press Enter to go there."; }
+            TipArea { tip: "Name Box"; tip-body: "Shows the selected cell or its name. Type a reference or a name and press Enter to go there, or a new name to give it to the selected cells."; }
             nb := TextInput {
-                x: 6px; width: parent.width - 12px;
+                x: 6px; width: parent.width - 26px;
                 text: State.name-box;
                 font-size: 12px;
                 vertical-alignment: center;
                 single-line: true;
                 accepted => { Api.name-box(self.text); }
+            }
+            nbd := Rectangle {
+                x: parent.width - 20px; width: 19px; height: parent.height - 2px; y: 1px;
+                Icon { name: "chevron-down"; width: 10px; height: 10px; }
+                TipArea { tip: "Names"; tip-body: "Go to a name or table."; clicked => { Api.open-menu("goto-names", nb.absolute-position.x - 6px, nbd.absolute-position.y + 24px); } }
             }
         }
         Text { text: "⋮"; font-family: "DejaVu Sans"; color: Theme.muted; vertical-alignment: center; }
@@ -139,29 +195,43 @@ component FormulaBar inherits Rectangle {
         Rectangle {
             border-width: 1px; border-color: State.editing && State.edit-in-bar ? Theme.brand : Theme.border; border-radius: 3px;
             horizontal-stretch: 1;
-            FocusScope {
+            fs := FocusScope {
                 x: 6px; width: parent.width - 12px; height: parent.height;
                 focus-on-click: false;
                 capture-key-pressed(e) => { return Api.edit-key(e) ? accept : reject; }
-                bar := TextInput {
-                    width: parent.width;
-                    text <=> State.edit-text;
-                    single-line: false;
-                    wrap: word-wrap;
-                    font-size: 13px;
-                    vertical-alignment: State.fbar-rows > 1 ? top : center;
-                    edited => { Api.edit-changed(self.text); }
-                }
-                // coloured references, while the whole formula fits (the editor isn't scrolled)
-                if State.edit-styled-on && bar.preferred-height <= bar.height + 1px: StyledText {
+                // coloured references, while the whole formula fits (the editor isn't scrolled).
+                // Drawn underneath the editor, which stays on top so clicks and drags reach it.
+                property <bool> styled: State.edit-styled-on && bar.preferred-height <= bar.height + 1px;
+                property <length> caret-x;
+                property <length> caret-y;
+                if fs.styled: StyledText {
                     x: bar.x; y: bar.y; width: bar.width; height: bar.height;
                     text: State.edit-styled;
                     default-font-size: 13px;
                     default-color: Theme.text;
                     vertical-alignment: State.fbar-rows > 1 ? top : center;
                 }
+                bar := TextInput {
+                    width: parent.width;
+                    text <=> State.edit-text;
+                    single-line: false;
+                    wrap: word-wrap;
+                    font-size: 13px;
+                    // over the coloured copy the editor's own text is see-through (its selection
+                    // still shows); the caret is drawn below
+                    color: fs.styled ? Theme.text.with-alpha(0.01) : Theme.text;
+                    vertical-alignment: State.fbar-rows > 1 ? top : center;
+                    edited => { Api.edit-changed(self.text); }
+                    cursor-position-changed(p) => { fs.caret-x = p.x; fs.caret-y = p.y; }
+                    // a click in the bar starts editing where it lands (caret, drag to select)
+                    changed has-focus => { if self.has-focus && !State.editing { Api.start-bar-edit-here(); } }
+                }
+                if fs.styled && bar.has-focus: Rectangle {
+                    x: bar.x + fs.caret-x; y: bar.y + fs.caret-y;
+                    width: 1px; height: probe.preferred-height;
+                    background: Theme.text;
+                }
             }
-            if !State.editing: TouchArea { clicked => { Api.start-bar-edit(); } }
         }
     }
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
@@ -239,27 +309,29 @@ component SheetTabs inherits Rectangle {
                 // a coloured tab is filled with its colour; its name is drawn in black or white,
                 // whichever reads better on that colour
                 background: t.has-color ? (tta.has-hover && !t.active ? t.color.mix(Theme.panel, 0.82) : t.color)
-                    : t.active ? Theme.panel : tta.has-hover ? Theme.hover : transparent;
+                    : t.active ? Theme.panel : t.selected ? Theme.brand-light : tta.has-hover ? Theme.hover : transparent;
                 border-radius: 3px;
-                border-width: t.has-color && t.active ? 1px : 0;
-                border-color: t.text-color.with-alpha(0.55);
+                border-width: t.selected && !t.active ? 1.5px : t.has-color && t.active ? 1px : 0;
+                border-color: t.selected && !t.active ? Theme.brand : t.text-color.with-alpha(0.55);
                 lbl := Text {
                     text: t.name;
                     font-size: 12px;
                     color: t.has-color ? t.text-color : t.active ? Theme.brand-dark : Theme.text;
-                    font-weight: t.active ? 700 : 400;
+                    font-weight: t.active ? 700 : t.selected ? 600 : 400;
                     horizontal-alignment: center; vertical-alignment: center;
                     visible: State.renaming-tab != t.index;
                 }
                 if t.active: Rectangle { x: 8px; width: parent.width - 16px; y: parent.height - 4px; height: 3px; background: t.has-color ? t.text-color : Theme.brand; border-radius: 1.5px; }
                 tta := TouchArea {
+                    property <bool> shift; property <bool> ctrl;
                     pointer-event(e) => {
+                        if e.kind == PointerEventKind.down { self.shift = e.modifiers.shift; self.ctrl = e.modifiers.control; }
                         if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
                             Api.tab-menu(t.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         }
                     }
-                    clicked => { Api.tab-click(t.index, false, false); }
-                    double-clicked => { State.renaming-tab = t.index; }
+                    clicked => { Api.tab-click(t.index, self.shift, self.ctrl); }
+                    double-clicked => { if !self.shift && !self.ctrl { State.renaming-tab = t.index; } }
                 }
                 // renaming in place (double-click, or right-click > Rename)
                 if State.renaming-tab == t.index: Rectangle {
@@ -346,16 +418,14 @@ component StatusBar inherits Rectangle {
                 }
             }
             Text { text: Math.round(State.busy-progress * 100) + "%"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; width: 30px; horizontal-alignment: right; }
+            if State.calculating: Text { text: "Esc to stop"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
         }
         HorizontalLayout {
             spacing: 2px;
             Rectangle {
                 width: 22px; height: 20px; y: 2px; border-radius: 3px;
                 background: !State.pbp ? Theme.hover : nva.has-hover ? Theme.hover : transparent;
-                Rectangle { width: 12px; height: 10px; border-width: 1.2px; border-color: Theme.text;
-                    Rectangle { x: 4px; width: 1px; background: Theme.text; }
-                    Rectangle { y: 4px; height: 1px; background: Theme.text; }
-                }
+                Icon { name: "grid-view"; width: 14px; height: 14px; }
                 nva := TipArea { tip: "Normal"; tip-body: "The usual view of the sheet."; clicked => { Api.command("view-normal"); } }
             }
             Rectangle {
@@ -392,7 +462,7 @@ component Backstage inherits Rectangle {
             background: @linear-gradient(180deg, Theme.title-bg 0%, Theme.brand 100%);
             VerticalLayout {
                 padding-top: 10px; spacing: 2px; alignment: start;
-                for it in [{l: "←  Back", c: "backstage-close"}, {l: "New", c: "new"}, {l: "Open", c: "open"}, {l: "Save", c: "save"}, {l: "Save As", c: "save-as"}, {l: "Print", c: "print"}, {l: "Options", c: "options"}, {l: "Close", c: "close"}, {l: "Exit", c: "exit"}]: Rectangle {
+                for it in [{l: "←  Back", c: "backstage-close"}, {l: "New", c: "new"}, {l: "Open", c: "open"}, {l: "Save", c: "save"}, {l: "Save As", c: "save-as"}, {l: State.has-password ? "Change Password" : "Set Password", c: "file-password"}, {l: "Auto Save", c: "auto-save"}, {l: "Print", c: "print"}, {l: "Options", c: "options"}, {l: "Close", c: "close"}, {l: "Exit", c: "exit"}]: Rectangle {
                     height: 40px;
                     background: ita.has-hover ? #ffffff26 : transparent;
                     Text { x: 22px; text: it.l; color: white; font-size: 14px; vertical-alignment: center; }
@@ -426,7 +496,7 @@ component Backstage inherits Rectangle {
                 height: 34px; width: 640px;
                 background: rta.has-hover ? Theme.hover : transparent; border-radius: 4px;
                 HorizontalLayout { padding-left: 10px; spacing: 10px;
-                    Icon { name: "sheet"; y: 8px; colorize: #2e7d32; }
+                    Icon { name: "sheet"; y: 8px; }
                     Text { text: r; font-size: 12.5px; vertical-alignment: center; overflow: elide; }
                 }
                 rta := TouchArea { clicked => { Api.command("open-recent:" + i); } }
@@ -435,7 +505,24 @@ component Backstage inherits Rectangle {
     }
 }
 
-component PopupMenu inherits Rectangle {
+// A menu's list, drawn wherever it's put.
+component MenuPanel inherits Rectangle {
+    in property <[MenuEntryVM]> items;
+    // the list beside another menu's entry
+    in property <bool> fly;
+    in property <length> room;
+    in property <length> least: 200px;
+    callback close();
+    property <string> want;
+    property <length> want-y;
+    property <bool> waiting;
+    Timer {
+        interval: 170ms; running: root.waiting;
+        triggered => {
+            root.waiting = false;
+            if root.want == "" { State.fly = ""; } else { Api.open-fly(root.want, root.absolute-position.x, root.absolute-position.x + root.width, root.want-y); }
+        }
+    }
     // Paste Options shown as a row of icons, in the order users expect
     property <[{cmd: string, icon: string, tip: string, body: string}]> paste-buttons: [
         { cmd: "paste", icon: "paste", tip: "Paste (Ctrl+V)", body: "Paste everything: formulas, values and formatting." },
@@ -446,64 +533,155 @@ component PopupMenu inherits Rectangle {
         { cmd: "paste-widths", icon: "paste-widths", tip: "Column Widths", body: "Give the destination columns the widths of the copied columns." },
         { cmd: "paste-negative", icon: "paste-negative", tip: "As Negative", body: "Paste the values with their sign reversed." },
     ];
+    width: max(root.items[0].cmd == "@format-row" ? State.menu-tools-width : root.items[2].cmd == "@paste-row" ? 260px : root.least, lay.preferred-width);
+    // a list longer than the window scrolls
+    height: min(lay.preferred-height, root.room);
+    background: Theme.panel;
+    border-width: root.fly ? 0px : 1px; border-color: Theme.border; border-radius: 4px;
+    drop-shadow-blur: root.fly ? 0px : 10px; drop-shadow-color: root.fly ? transparent : #00000035; drop-shadow-offset-y: 2px;
+    TouchArea { }
+    Flickable {
+    interactive: false;
+    content-height: lay.preferred-height;
+    lay := VerticalLayout {
+        padding: 4px; spacing: 0;
+        for m in root.items: Rectangle {
+            height: m.separator ? 7px : m.cmd == "@format-row" ? 28px * State.menu-tools.length + 4px : m.cmd == "@paste-row" ? 58px : 26px;
+            background: !m.separator && !m.disabled && m.cmd != "@paste-row" && m.cmd != "@format-row" && m.cmd != "@heading" && (mta.has-hover || (m.submenu != "" && m.submenu == State.fly)) ? Theme.hover : transparent;
+            if m.cmd == "@heading": Text { x: 8px; text: m.label; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            if m.cmd == "@format-row": FormatRows { rows: State.menu-tools; }
+            if m.cmd == "@paste-row": VerticalLayout {
+                padding-left: 8px; padding-right: 8px; padding-top: 3px; spacing: 3px;
+                Text { text: m.label; font-size: 12px; font-weight: 600; height: 18px; vertical-alignment: center; }
+                HorizontalLayout {
+                    spacing: 3px; alignment: start; height: 32px;
+                    for b in root.paste-buttons: Rectangle {
+                        width: 32px; height: 32px; border-radius: 3px;
+                        border-width: 1px; border-color: pta.has-hover ? Theme.brand : Theme.border;
+                        background: pta.has-hover ? Theme.hover : transparent;
+                        Icon { name: b.icon; width: 20px; height: 20px; }
+                        pta := TipArea { tip: b.tip; tip-body: b.body; clicked => { root.close(); Tip.hide(); Api.menu-cmd(b.cmd); } }
+                    }
+                }
+            }
+            border-radius: 3px;
+            if m.separator: Rectangle { y: 3px; height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                visible: !m.separator && m.cmd != "@format-row" && m.cmd != "@paste-row" && m.cmd != "@heading";
+                // greyed out when it can't be used now
+                opacity: m.disabled ? 0.4 : 1;
+                padding-left: 8px; padding-right: 14px; spacing: 10px;
+                Rectangle {
+                    width: 18px;
+                    if m.checked: Rectangle {
+                        width: 18px; height: 18px; border-radius: 3px; background: Theme.brand-light;
+                        Icon { name: "check"; width: 13px; height: 13px; colorize: Theme.brand-dark; }
+                    }
+                    property <string> glyph: m.icon == "glyph-pound" ? "£" : m.icon == "glyph-percent" ? "%" : m.icon == "glyph-comma" ? ",000" : "";
+                    if !m.checked && glyph != "": Text { text: glyph; font-family: "Liberation Serif"; font-weight: 600; font-size: glyph == ",000" ? 9.5px : 14px; }
+                    if !m.checked && glyph == "" && m.icon != "": Icon { name: m.icon; width: 15px; height: 15px; }
+                }
+                Text { text: m.separator ? "" : m.label; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: self.preferred-width; }
+                Text { text: m.shortcut; font-size: 11px; color: Theme.muted; vertical-alignment: center; min-width: self.preferred-width; }
+            }
+            if m.submenu != "": Text { x: parent.width - 15px; text: "▸"; font-family: "DejaVu Sans"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                mta := TouchArea { enabled: !m.separator && !m.disabled && m.cmd != "@format-row" && m.cmd != "@paste-row" && m.cmd != "@heading"; 
+                    // resting on an entry opens the list beside it, or closes another's
+                    changed has-hover => { if self.has-hover && !root.fly { root.want = m.submenu; root.want-y = self.absolute-position.y; root.waiting = State.fly != m.submenu; } }
+                    clicked => {
+                        if m.submenu != "" { root.waiting = false; Api.open-fly(m.submenu, root.absolute-position.x, root.absolute-position.x + root.width, self.absolute-position.y); }
+                        else { root.close(); Api.menu-cmd(m.cmd); }
+                    }
+                }
+        }
+    }
+    }
+}
+
+component PopupMenu inherits Rectangle {
+    in property <[MenuEntryVM]> items;
+    in property <length> at-x; in property <length> at-y;
+    // in front of the context menu, which stays when this closes
+    in property <bool> sub;
+    function close() { State.fly = ""; if root.sub { State.sub-open = false; } else { State.menu-open = false; } }
+    // something has been chosen: the menu behind a list goes too
+    function done() { State.fly = ""; State.sub-open = false; State.menu-open = false; }
     TouchArea {
-        clicked => { State.menu-open = false; }
+        clicked => { root.close(); }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
-                State.menu-open = false;
+                root.close();
                 Tip.hide();
-                Api.menu-right-click(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                if !root.sub { Api.menu-right-click(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
             }
         }
     }
-    Rectangle {
-        x: min(State.menu-x, root.width - self.width - 4px);
-        y: min(State.menu-y, root.height - self.height - 4px);
-        width: max(State.menu-items[2].cmd == "@paste-row" ? 260px : 200px, lay.preferred-width);
-        height: lay.preferred-height;
-        background: Theme.panel;
-        border-width: 1px; border-color: Theme.border; border-radius: 4px;
-        drop-shadow-blur: 10px; drop-shadow-color: #00000035; drop-shadow-offset-y: 2px;
-        TouchArea { }
-        lay := VerticalLayout {
-            padding: 4px; spacing: 0;
-            for m in State.menu-items: Rectangle {
-                height: m.separator ? 7px : m.cmd == "@paste-row" ? 58px : 26px;
-                background: !m.separator && !m.disabled && m.cmd != "@paste-row" && m.cmd != "@heading" && mta.has-hover ? Theme.hover : transparent;
-                if m.cmd == "@heading": Text { x: 8px; text: m.label; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                if m.cmd == "@paste-row": VerticalLayout {
-                    padding-left: 8px; padding-right: 8px; padding-top: 3px; spacing: 3px;
-                    Text { text: m.label; font-size: 12px; font-weight: 600; height: 18px; vertical-alignment: center; }
-                    HorizontalLayout {
-                        spacing: 3px; alignment: start; height: 32px;
-                        for b in root.paste-buttons: Rectangle {
-                            width: 32px; height: 32px; border-radius: 3px;
-                            border-width: 1px; border-color: pta.has-hover ? Theme.brand : Theme.border;
-                            background: pta.has-hover ? Theme.hover : transparent;
-                            Icon { name: b.icon; width: 20px; height: 20px; }
-                            pta := TipArea { tip: b.tip; tip-body: b.body; clicked => { State.menu-open = false; Tip.hide(); Api.menu-cmd(b.cmd); } }
-                        }
-                    }
+    MenuPanel {
+        x: min(root.at-x, root.width - self.width - 4px);
+        y: max(4px, min(root.at-y, root.height - self.height - 4px));
+        items: root.items; room: root.height - 8px;
+        close => { root.done(); }
+    }
+}
+
+// What opens beside a menu's entry: a list, or a gallery with a list under it.
+component FlyMenu inherits Rectangle {
+    in property <length> win-w; in property <length> win-h;
+    x: State.fly-x + self.width + 4px > root.win-w && State.fly-left - self.width > 0 ? State.fly-left - self.width + 3px : min(State.fly-x - 3px, root.win-w - self.width - 4px);
+    y: max(4px, min(State.fly-y - 4px, root.win-h - self.height - 4px));
+    width: panel.width + 2px; height: (State.fly-gallery.length > 0 ? gal.preferred-height : 0px) + panel.height + 2px;
+    background: Theme.panel;
+    border-width: 1px; border-color: Theme.border; border-radius: 4px;
+    drop-shadow-blur: 10px; drop-shadow-color: #00000035; drop-shadow-offset-y: 2px;
+    function done(c: string) { State.fly = ""; State.menu-open = false; Tip.hide(); Api.menu-cmd(c); }
+    TouchArea { }
+    panel := MenuPanel {
+        x: 1px; y: parent.height - self.height - 1px;
+        fly: true; least: State.fly-gallery.length > 0 ? max(150px, gal.preferred-width) : 200px; items: State.fly-items; room: root.win-h - 8px;
+        close => { State.fly = ""; State.menu-open = false; }
+    }
+    if State.fly-gallery.length > 0: Rectangle { x: 5px; y: parent.height - panel.height - 1px; width: parent.width - 10px; height: 1px; background: Theme.border; }
+    gal := CondGallery { x: 0; y: 0; width: self.preferred-width; height: self.preferred-height; rows: State.fly-gallery; picked(c) => { root.done(c); } }
+}
+
+// Under a formula being typed: the function it's in with the argument expected next, and the
+// functions and names the word at the cursor may become.
+component FormulaHints inherits Rectangle {
+    in property <length> win-w; in property <length> win-h;
+    x: max(4px, min(State.hint-x, root.win-w - self.width - 6px));
+    y: State.hint-y + self.height > root.win-h - 30px ? max(4px, State.hint-top - self.height - 2px) : State.hint-y;
+    width: State.hint-list.length > 0 ? 540px : min(560px, max(about.preferred-width, syntax.preferred-width) + 20px);
+    height: lay.preferred-height;
+    lay := VerticalLayout {
+        spacing: 3px; alignment: start;
+        Rectangle {
+            visible: State.hint-on; height: State.hint-on ? prompt.preferred-height : 0px;
+            background: Theme.panel; border-width: 1px; border-color: Theme.border; border-radius: 4px;
+            drop-shadow-blur: 8px; drop-shadow-color: #00000035; drop-shadow-offset-y: 2px;
+            prompt := VerticalLayout {
+                padding: 6px; padding-left: 9px; padding-right: 9px; spacing: 3px;
+                syntax := StyledText { text: State.hint-syntax; default-font-size: 12.5px; default-color: Theme.text; }
+                about := StyledText { text: State.hint-about; default-font-size: 11.5px; default-color: Theme.muted; }
+            }
+        }
+        if State.hint-list.length > 0: Rectangle {
+            background: Theme.panel; border-width: 1px; border-color: Theme.border; border-radius: 4px;
+            drop-shadow-blur: 8px; drop-shadow-color: #00000035; drop-shadow-offset-y: 2px;
+            VerticalLayout {
+                padding: 3px;
+                for h in State.hint-list: Rectangle {
+                    height: 23px; border-radius: 3px;
+                    background: h.selected ? Theme.brand-light : hta.has-hover ? Theme.hover : transparent;
+                    Text { x: 8px; width: 18px; text: h.function ? "fx" : "▭"; font-italic: h.function; font-family: h.function ? Theme.font : "DejaVu Sans"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Text { x: 30px; width: 128px; text: h.name; font-size: 12px; font-weight: h.selected ? 600 : 500; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                    Text { x: 164px; width: parent.width - 172px; text: h.what; font-size: 11.5px; color: h.selected ? Theme.text : Theme.muted; vertical-alignment: center; overflow: elide; }
+                    hta := TouchArea { mouse-cursor: pointer; clicked => { Api.hint-use(h.index); } }
                 }
-                border-radius: 3px;
-                if m.separator: Rectangle { y: 3px; height: 1px; background: Theme.border; }
                 HorizontalLayout {
-                    visible: !m.separator && m.cmd != "@paste-row" && m.cmd != "@heading";
-                    // greyed out when it can't be used now
-                    opacity: m.disabled ? 0.4 : 1;
-                    padding-left: 8px; padding-right: 14px; spacing: 10px;
-                    Rectangle {
-                        width: 18px;
-                        if m.checked: Rectangle {
-                            width: 18px; height: 18px; border-radius: 3px; background: Theme.brand-light;
-                            Icon { name: "check"; width: 13px; height: 13px; colorize: Theme.brand-dark; }
-                        }
-                        if !m.checked && m.icon != "": Icon { name: m.icon; width: 15px; height: 15px; }
-                    }
-                    Text { text: m.separator ? "" : m.label; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: self.preferred-width; }
-                    Text { text: m.shortcut; font-size: 11px; color: Theme.muted; vertical-alignment: center; min-width: self.preferred-width; }
+                    height: 20px; padding-left: 8px; padding-right: 8px;
+                    Text { text: "Tab to use it, ↑ and ↓ to choose, Esc to close"; font-size: 10.5px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: State.hint-more; font-size: 10.5px; color: Theme.muted; vertical-alignment: center; }
                 }
-                mta := TouchArea { enabled: !m.separator && !m.disabled && m.cmd != "@paste-row" && m.cmd != "@heading"; clicked => { State.menu-open = false; Api.menu-cmd(m.cmd); } }
             }
         }
     }
@@ -511,21 +689,29 @@ component PopupMenu inherits Rectangle {
 
 component PalettePopup inherits Rectangle {
     TouchArea { clicked => { State.palette-open = false; } }
-    Rectangle {
-        x: min(State.palette-x, root.width - 230px); y: min(State.palette-y, root.height - 230px);
-        width: 220px; height: lay.preferred-height;
-        background: Theme.panel;
-        border-width: 1px; border-color: Theme.border; border-radius: 4px;
-        drop-shadow-blur: 10px; drop-shadow-color: #00000035;
-        TouchArea { }
-        lay := VerticalLayout {
-            padding: 8px; spacing: 6px;
-            Rectangle {
-                height: 24px; background: nta.has-hover ? Theme.hover : transparent; border-radius: 3px;
-                Text { x: 6px; text: State.palette-auto-text; font-size: 12px; vertical-alignment: center; }
-                nta := TouchArea { clicked => { State.palette-open = false; Api.pick-color(State.palette-target + ":none", #000000); } }
+    // Esc closes it from its colour box too
+    FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => { if e.text == Key.Escape { Api.key(e); return accept; } return reject; }
+        Rectangle {
+            x: max(4px, min(State.palette-x, root.width - self.width - 8px)); y: max(4px, min(State.palette-y, root.height - self.height - 8px));
+            width: 211px; height: min(lay.preferred-height, root.height - 12px);
+            background: Theme.panel;
+            border-width: 1px; border-color: Theme.border; border-radius: 4px;
+            drop-shadow-blur: 10px; drop-shadow-color: #00000035;
+            TouchArea { }
+            Flickable {
+                interactive: false;
+                content-height: lay.preferred-height;
+                lay := VerticalLayout {
+                    padding-left: 11px; padding-right: 11px; padding-top: 8px; padding-bottom: 8px;
+                    Swatches {
+                        auto-text: State.palette-auto-text;
+                        none => { State.palette-open = false; State.menu-open = false; Api.pick-color(State.palette-target + ":none", #000000); }
+                        picked(c) => { State.palette-open = false; State.menu-open = false; Api.pick-color(State.palette-target, c); }
+                    }
+                }
             }
-            Swatches { picked(c) => { State.palette-open = false; Api.pick-color(State.palette-target, c); } }
         }
     }
 }
@@ -533,13 +719,16 @@ component PalettePopup inherits Rectangle {
 // a small window shown while a file opened from the desktop loads
 export component SplashWindow inherits Window {
     in property <string> file-name;
+    in property <string> font: "Inter";
     in property <float> progress;
     in property <bool> dark;
+    // "Calculating (4 threads): 37%" once the file's formulas are being calculated
+    in property <string> detail;
     title: "Tabula";
     icon: @image-url("../assets/tabula-256.png");
     no-frame: true;
     width: 400px; height: 200px;
-    default-font-family: "Inter";
+    default-font-family: root.font;
     background: root.dark ? #25252b : #ffffff;
     Rectangle {
         border-width: 1px;
@@ -553,7 +742,7 @@ export component SplashWindow inherits Window {
                 Text { text: "Tabula"; font-size: 30px; font-weight: 700; color: root.dark ? #f0f0f5 : #2d2a4a; vertical-alignment: center; }
             }
             Text {
-                text: "Opening " + root.file-name + "…"; font-size: 12px; overflow: elide;
+                text: root.detail != "" ? root.detail : "Opening " + root.file-name + "…"; font-size: 12px; overflow: elide;
                 color: root.dark ? #b8b8c4 : #66637a; horizontal-alignment: center;
             }
             Rectangle {
@@ -576,9 +765,14 @@ export component AppWindow inherits Window {
     min-width: 640px;
     min-height: 420px;
     background: Theme.ribbon-bg;
-    default-font-family: "Inter";
+    default-font-family: Theme.font;
     // the standard widgets (buttons, boxes, lists) follow the theme too
     property <bool> dark: Theme.dark;
+    // a tooltip goes with the window or palette it belongs to
+    property <bool> palette-now: State.palette-open;
+    changed palette-now => { Tip.hide(); }
+    property <string> dialog-now: State.dialog;
+    changed dialog-now => { Tip.hide(); if State.dialog != "" { State.sub-open = false; State.menu-open = false; } }
     changed dark => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
     init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
     VerticalLayout {
@@ -597,16 +791,26 @@ export component AppWindow inherits Window {
         StatusBar { }
     }
     if State.backstage: Backstage { }
+    if State.track-open: TrackerWindow { win-w: root.width; win-h: root.height; }
     if State.dialog == "format-cells": FormatCellsDialog { }
     if State.dialog == "sort": SortDialog { }
     if State.dialog == "qat": QatDialog { }
+    if State.dialog == "menu-tools": MenuToolsDialog { }
     if State.dialog == "select-data": SelectDataDialog { }
     if State.dialog == "filter": FilterPopup { }
     if State.dialog == "dedupe": DedupeDialog { }
     if State.dialog == "text-to-columns": TextToColumnsDialog { }
     if State.dialog == "paste-special": PasteSpecialDialog { }
+    if State.dialog == "cond-quick": CondQuickDialog { }
     if State.dialog == "cond-format": CondFormatDialog { }
     if State.dialog == "cond-manage": CondManageDialog { }
+    if State.dialog == "name-manager": NameManagerDialog { }
+    if State.dialog == "name-edit": NameEditDialog { }
+    if State.dialog == "link": LinkDialog { }
+    if State.dialog == "password": PasswordDialog { }
+    if State.dialog == "protect-sheet": ProtectSheetDialog { }
+    if State.dialog == "auto-save": AutoSaveDialog { }
+    if State.dialog == "names-create": NamesCreateDialog { }
     if State.dialog == "find": FindDialog { }
     if State.dialog == "goto": GoToDialog { }
     if State.dialog == "insert-cells": InsertDeleteDialog { deleting: false; }
@@ -615,20 +819,43 @@ export component AppWindow inherits Window {
     if State.dialog == "input": InputDialog { }
     if State.dialog == "function": FunctionDialog { }
     if State.dialog == "sheets": SheetListDialog { }
+    if State.dialog == "sheet-move": SheetMoveDialog { }
     if State.dialog == "file": FileDialog { }
     if State.dialog == "pivot-create": PivotCreateDialog { }
+    if State.dialog == "table-create": TableCreateDialog { }
+    if State.dialog == "table-styles": TableStylesDialog { }
+    if State.dialog == "cell-styles": CellStylesPopup { }
+    if State.dialog == "cell-style": CellStyleDialog { }
     if State.dialog == "pivot-field": PivotFieldDialog { }
+    if State.dialog == "pivot-filter": PivotFilterDialog { }
+    if State.dialog == "pivot-calc": PivotCalcDialog { }
+    if State.dialog == "pivot-group": PivotGroupDialog { }
+    if State.dialog == "pivot-layout": PivotLayoutDialog { }
     if State.dialog == "print": PrintDialog { }
     if State.dialog == "links": LinksDialog { }
     if State.dialog == "chart-filter": ChartFilterDialog { }
+    if State.dialog == "slicer-list": SlicerListDialog { }
+    if State.dialog == "slicer-settings": SlicerSettingsDialog { }
     if State.dialog == "dv": ValidationDialog { }
     if State.dialog == "dv-alert": ValidationAlert { }
     if State.dialog == "settings": SettingsDialog { }
+    if State.dialog == "import": ImportDialog { }
+    if State.dialog == "bloat": BloatDialog { }
+    if State.dialog == "spelling": FixSpellingDialog { }
     if State.qf-open && State.chart-selected: QuickFormat {
         x: min(State.qf-x + 14px, root.width - self.width - 6px);
         y: max(4px, min(State.qf-y + 10px, root.height - self.height - 6px));
     }
-    if State.menu-open: PopupMenu { }
+    if State.editing && State.dialog == "" && (State.hint-on || State.hint-list.length > 0): FormulaHints { win-w: root.width; win-h: root.height; }
+    if State.menu-open: PopupMenu { items: State.menu-items; at-x: State.menu-x; at-y: State.menu-y; }
+    if State.menu-open && State.fly != "": FlyMenu { win-w: root.width; win-h: root.height; }
+    if State.menu-open && State.sub-open: PopupMenu { sub: true; items: State.sub-items; at-x: State.sub-x; at-y: State.sub-y; }
     if State.palette-open: PalettePopup { }
+    // while a long recalculation runs: clicks wait (scrolling still works), the status bar stays live
+    if State.calculating: TouchArea {
+        x: 0; y: 0; width: root.width; height: root.height - 24px;
+        mouse-cursor: progress;
+        scroll-event(e) => { EventResult.reject }
+    }
     TooltipLayer { x: 0; y: 0; width: root.width; height: root.height; }
 }

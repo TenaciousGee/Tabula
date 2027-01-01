@@ -1,0 +1,244 @@
+// Data > Get Data and Fix Misspellings, and Review > Find Unused Data.
+import { Button, CheckBox, LineEdit, SpinBox, ComboBox, ListView, ScrollView } from "std-widgets.slint";
+import { Theme, State, Api, DialogFrame, TipArea, ComboLike, Icon } from "common.slint";
+import { Radio, Field } from "dialogs.slint";
+
+export struct ImColVM { head: string, kind: string, chars: int, skip: bool, cells: [string] }
+export struct BloatVM { title: string, detail: string, on: bool, empty: bool }
+export struct FixVM { from: string, to: string, count: string, score: string, on: bool }
+
+export global Dtl {
+    // importing
+    in property <string> im-title;
+    in property <bool> im-text;
+    in property <[string]> im-parts;
+    in-out property <int> im-part;
+    in-out property <int> im-enc;
+    in-out property <int> im-split;
+    in-out property <string> im-other;
+    in-out property <int> im-quote;
+    in-out property <bool> im-merge;
+    in-out property <int> im-skip;
+    in-out property <bool> im-head;
+    in-out property <bool> im-table;
+    in-out property <bool> im-here;
+    in-out property <string> im-cell;
+    in-out property <string> im-name;
+    in property <[ImColVM]> im-cols;
+    in property <string> im-note;
+    in property <string> im-error;
+    in property <string> im-ok: "Import";
+    // unused data
+    in property <[BloatVM]> bl-rows;
+    in property <string> bl-note;
+    in property <string> bl-warn;
+    in property <int> bl-count;
+    // misspellings
+    in-out property <string> fs-range;
+    in-out property <bool> fs-list;
+    in-out property <string> fs-known;
+    in-out property <int> fs-least: 75;
+    in property <[FixVM]> fs-rows;
+    in property <string> fs-note;
+    in property <int> fs-count;
+    callback fs-edited(int, string);
+}
+
+component Tick inherits Rectangle {
+    in property <bool> on;
+    width: 16px; height: 16px; border-radius: 3px;
+    border-width: 1px; border-color: root.on ? Theme.brand : #888;
+    background: root.on ? Theme.brand : Theme.panel;
+    if root.on: Icon { name: "check"; width: 12px; height: 12px; colorize: white; }
+}
+
+export component ImportDialog inherits DialogFrame {
+    title: "Import Data";
+    panel-width: min(860px, root.width - 24px); panel-height: 610px;
+    close => { Api.command("import-cancel"); }
+    VerticalLayout {
+        padding-left: 16px; padding-right: 16px; padding-bottom: 12px; spacing: 8px;
+        Text { text: Dtl.im-title; font-size: 13px; font-weight: 600; overflow: elide; }
+        if Dtl.im-parts.length > 1 || !Dtl.im-text: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Import:"; width: 86px; font-size: 12px; vertical-alignment: center; }
+            ComboBox { horizontal-stretch: 1; model: Dtl.im-parts; current-index <=> Dtl.im-part; selected => { Api.command("import-part"); } }
+        }
+        if Dtl.im-text: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Split by:"; width: 86px; font-size: 12px; vertical-alignment: center; }
+            ComboBox { width: 190px; model: ["Work it out", "Commas", "Tabs", "Semicolons", "Vertical bars", "Spaces", "Another character", "Fixed widths", "Nothing (one column)"]; current-index <=> Dtl.im-split; selected => { Api.command("import-read"); } }
+            if Dtl.im-split == 6: LineEdit { width: 48px; text <=> Dtl.im-other; edited => { Api.command("import-read"); } }
+            Text { text: "Text:"; font-size: 12px; vertical-alignment: center; }
+            ComboBox { width: 170px; model: ["Work it out", "Unicode (UTF-8)", "Unicode (UTF-16)", "Western (Windows-1252)"]; current-index <=> Dtl.im-enc; selected => { Api.command("import-read"); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if Dtl.im-text: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Quotes:"; width: 86px; font-size: 12px; vertical-alignment: center; }
+            ComboBox { width: 190px; model: ["Double (\")", "Single (')", "None"]; current-index <=> Dtl.im-quote; selected => { Api.command("import-read"); } }
+            Text { text: "Leave out the first"; font-size: 12px; vertical-alignment: center; }
+            SpinBox { width: 90px; minimum: 0; maximum: 1000000; value <=> Dtl.im-skip; edited => { Api.command("import-read"); } }
+            Text { text: "lines"; font-size: 12px; vertical-alignment: center; }
+            CheckBox { text: "Several together count as one"; checked <=> Dtl.im-merge; toggled => { Api.command("import-read"); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Text { text: Dtl.im-note; font-size: 11.5px; color: Theme.muted; overflow: elide; }
+        Rectangle {
+            vertical-stretch: 1; border-width: 1px; border-color: Theme.border; background: Theme.panel-alt; clip: true;
+            ScrollView {
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                HorizontalLayout {
+                    alignment: start; spacing: 0;
+                    for col[i] in Dtl.im-cols: VerticalLayout {
+                        width: min(300px, max(112px, col.chars * 7px + 18px));
+                        alignment: start;
+                        Rectangle {
+                            height: 28px; background: Theme.header-bg;
+                            ComboLike { x: 3px; y: 2px; width: parent.width - 6px; height: 24px; tip: "Column type"; tip-body: "What to make of this column: General turns numbers and dates into values, Text keeps it exactly as it is."; value: col.kind; clicked(x, y) => { Api.open-menu("import-col:" + i, x, y); } }
+                        }
+                        for cell[r] in col.cells: Rectangle {
+                            height: 21px;
+                            border-width: 0px;
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.grid-line; }
+                            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.grid-line; }
+                            Text { x: 6px; width: parent.width - 12px; text: cell; font-size: 12px; font-weight: r == 0 && Dtl.im-head ? 600 : 400; color: col.skip ? Theme.muted : Theme.text; overflow: elide; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 18px; alignment: start;
+            CheckBox { text: "The first row has headings"; checked <=> Dtl.im-head; }
+            CheckBox { text: "Make it a table"; checked <=> Dtl.im-table; }
+        }
+        HorizontalLayout {
+            spacing: 8px; height: 30px; alignment: start;
+            Text { text: "Put it on:"; font-size: 12px; vertical-alignment: center; width: 60px; }
+            Radio { y: 4px; text: "A new sheet called"; checked: !Dtl.im-here; clicked => { Dtl.im-here = false; } }
+            LineEdit { width: 170px; text <=> Dtl.im-name; edited => { Dtl.im-here = false; } }
+            Rectangle { width: 6px; }
+            Radio { y: 4px; text: "This sheet, from cell"; checked: Dtl.im-here; clicked => { Dtl.im-here = true; } }
+            LineEdit { width: 80px; text <=> Dtl.im-cell; edited => { Dtl.im-here = true; } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: Dtl.im-error; font-size: 12px; color: Theme.dark ? #ff8a80 : #c42b1c; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
+            Button { text: "Cancel"; clicked => { Api.command("import-cancel"); } }
+            Button { text: Dtl.im-ok; primary: true; enabled: Dtl.im-cols.length > 0; clicked => { Api.command("import-ok"); } }
+        }
+    }
+}
+
+export component BloatDialog inherits DialogFrame {
+    title: "Find Unused Data";
+    dim: 0.08;
+    panel-width: min(700px, root.width - 24px); panel-height: 560px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 16px; padding-right: 16px; padding-bottom: 12px; spacing: 8px;
+        Text { text: Dtl.bl-note; font-size: 12px; wrap: word-wrap; }
+        if Dtl.bl-warn != "": Text { text: Dtl.bl-warn; font-size: 12px; wrap: word-wrap; color: Theme.dark ? #ffb74d : #9a5b00; }
+        Rectangle {
+            vertical-stretch: 1; border-width: 1px; border-color: Theme.border; background: Theme.panel;
+            ListView {
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                for b[i] in Dtl.bl-rows: Rectangle {
+                    height: 56px;
+                    background: bta.has-hover ? Theme.hover : transparent;
+                    bta := TouchArea { clicked => { Api.command("bloat-tick:" + i); } }
+                    Tick { x: 10px; y: 9px; on: b.on; }
+                    HorizontalLayout {
+                        x: 36px; width: parent.width - 36px; padding-top: 7px; padding-bottom: 5px; padding-right: 14px; spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: start; spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Icon { name: "sheet"; width: 15px; height: 15px; }
+                                Text { text: b.title; font-size: 12.5px; font-weight: 600; overflow: elide; max-width: 420px; }
+                                if b.empty: Text { text: "Empty"; font-size: 11px; color: Theme.dark ? #81c784 : #2e7d32; vertical-alignment: center; }
+                            }
+                            Text { text: b.detail; font-size: 11.5px; color: Theme.muted; wrap: word-wrap; overflow: elide; height: 28px; }
+                        }
+                        VerticalLayout { alignment: start; Button { text: "Go To"; clicked => { Api.command("bloat-go:" + i); } } }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.grid-line; }
+                }
+            }
+            if Dtl.bl-rows.length == 0: Text { text: "No unused sheets found."; font-size: 13px; color: Theme.muted; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Tick All"; enabled: Dtl.bl-rows.length > 0; clicked => { Api.command("bloat-all"); } }
+            Button { text: "Tick Empty Only"; enabled: Dtl.bl-rows.length > 0; clicked => { Api.command("bloat-empty"); } }
+            Button { text: "Untick All"; enabled: Dtl.bl-rows.length > 0; clicked => { Api.command("bloat-none"); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Close"; clicked => { Api.command("dialog-cancel"); } }
+            Button { text: Dtl.bl-count > 0 ? "Delete " + Dtl.bl-count + " Ticked" : "Delete Ticked"; primary: true; enabled: Dtl.bl-count > 0; clicked => { Api.command("bloat-delete"); } }
+        }
+    }
+}
+
+export component FixSpellingDialog inherits DialogFrame {
+    title: "Fix Misspellings";
+    dim: 0.08;
+    panel-width: min(660px, root.width - 24px); panel-height: 560px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 16px; padding-right: 16px; padding-bottom: 12px; spacing: 8px;
+        Text { text: "Finds entries that look like misspellings of others, such as Rfance and franec for France, and renames the ones you tick."; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Look in:"; width: 100px; font-size: 12px; vertical-alignment: center; }
+            LineEdit { width: 200px; text <=> Dtl.fs-range; accepted => { Api.command("spelling-scan"); } }
+            Text { text: "At least this alike:"; font-size: 12px; vertical-alignment: center; }
+            SpinBox { width: 90px; minimum: 40; maximum: 99; value <=> Dtl.fs-least; edited => { Api.command("spelling-scan"); } }
+            Text { text: "%"; font-size: 12px; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 8px; height: 30px;
+            Text { text: "Right spellings:"; width: 100px; font-size: 12px; vertical-alignment: center; }
+            Radio { y: 4px; text: "The ones used most"; checked: !Dtl.fs-list; clicked => { Dtl.fs-list = false; Api.command("spelling-scan"); } }
+            Radio { y: 4px; text: "The list in"; checked: Dtl.fs-list; clicked => { Dtl.fs-list = true; if Dtl.fs-known != "" { Api.command("spelling-scan"); } } }
+            LineEdit { width: 150px; placeholder-text: "Lists!A2:A50"; text <=> Dtl.fs-known; edited => { Dtl.fs-list = true; } accepted => { Api.command("spelling-scan"); } }
+            Button { text: "Search"; clicked => { Api.command("spelling-scan"); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Text { text: Dtl.fs-note; font-size: 11.5px; color: Theme.muted; wrap: word-wrap; }
+        Rectangle {
+            height: 24px; background: Theme.header-bg;
+            Text { x: 36px; text: "Found"; font-size: 11.5px; font-weight: 600; }
+            Text { x: parent.width * 0.40; text: "Change to"; font-size: 11.5px; font-weight: 600; }
+            Text { x: parent.width * 0.75; text: "Alike"; font-size: 11.5px; font-weight: 600; }
+            Text { x: parent.width * 0.85; text: "Cells"; font-size: 11.5px; font-weight: 600; }
+        }
+        Rectangle {
+            vertical-stretch: 1; border-width: 1px; border-color: Theme.border; background: Theme.panel;
+            ListView {
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                for f[i] in Dtl.fs-rows: Rectangle {
+                    height: 34px;
+                    background: fta.has-hover ? Theme.hover : transparent;
+                    fta := TouchArea { clicked => { Api.command("spelling-tick:" + i); } double-clicked => { Api.command("spelling-go:" + i); } }
+                    Tick { x: 10px; on: f.on; }
+                    Text { x: 36px; width: parent.width * 0.40 - 44px; text: f.from; font-size: 12.5px; overflow: elide; }
+                    LineEdit { x: parent.width * 0.40 - 8px; width: parent.width * 0.33; height: 28px; text: f.to; edited(t) => { Dtl.fs-edited(i, t); } }
+                    Text { x: parent.width * 0.75; text: f.score; font-size: 12px; color: Theme.muted; }
+                    Text { x: parent.width * 0.85; text: f.count; font-size: 12px; color: Theme.muted; }
+                }
+            }
+            if Dtl.fs-rows.length == 0: Text { text: "No misspellings found."; font-size: 13px; color: Theme.muted; }
+        }
+        Text { text: "Double-click one to see it on the sheet."; font-size: 11px; color: Theme.muted; }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Tick All"; enabled: Dtl.fs-rows.length > 0; clicked => { Api.command("spelling-all"); } }
+            Button { text: "Untick All"; enabled: Dtl.fs-rows.length > 0; clicked => { Api.command("spelling-none"); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Close"; clicked => { Api.command("dialog-cancel"); } }
+            Button { text: "Rename Ticked"; primary: true; enabled: Dtl.fs-count > 0; clicked => { Api.command("spelling-ok"); } }
+        }
+    }
+}

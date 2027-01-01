@@ -19,6 +19,8 @@ component TabHeader inherits Rectangle {
 }
 
 component HomeTab inherits HorizontalLayout {
+    // 0: every label; higher: more buttons shown as icons only
+    in property <int> level;
     spacing: 0; alignment: start;
     RibbonGroup {
         title: "Clipboard";
@@ -27,9 +29,9 @@ component HomeTab inherits HorizontalLayout {
             BigButton { tip: "Paste (Ctrl+V)"; tip-body: "Add content from the clipboard. Use the arrow for more paste options."; icon: "paste"; label: "Paste"; dropdown: true; split: true; clicked => { Api.command("paste"); } drop(x, y) => { Api.open-menu("paste", x, y); } }
             VerticalLayout {
                 spacing: 0; alignment: start;
-                SmallButton { tip: "Cut (Ctrl+X)"; tip-body: "Remove the selection and put it on the clipboard so you can paste it somewhere else."; icon: "cut"; label: "Cut"; clicked => { Api.command("cut"); } }
-                SmallButton { tip: "Copy (Ctrl+C)"; tip-body: "Put a copy of the selection on the clipboard so you can paste it somewhere else."; icon: "copy"; label: "Copy"; clicked => { Api.command("copy"); } }
-                SmallButton { tip: "Format Painter"; tip-body: "Copy the look of the selection and apply it to other cells: click this, then click or drag over the cells to format."; icon: "painter"; label: "Format Painter"; active: State.painter-on; clicked => { Api.command("format-painter"); } }
+                SmallButton { tip: "Cut (Ctrl+X)"; tip-body: "Remove the selection and put it on the clipboard so you can paste it somewhere else."; icon: "cut"; label: "Cut"; icon-only: root.level >= 1; clicked => { Api.command("cut"); } }
+                SmallButton { tip: "Copy (Ctrl+C)"; tip-body: "Put a copy of the selection on the clipboard so you can paste it somewhere else."; icon: "copy"; label: "Copy"; icon-only: root.level >= 1; clicked => { Api.command("copy"); } }
+                SmallButton { tip: "Format Painter"; tip-body: "Copy the look of the selection and apply it to other cells: click this, then click or drag over the cells to format."; icon: "painter"; label: "Format Painter"; icon-only: root.level >= 1; active: State.painter-on; clicked => { Api.command("format-painter"); } }
             }
         }
     }
@@ -66,8 +68,9 @@ component HomeTab inherits HorizontalLayout {
                 SmallButton { tip: "Top Align"; tip-body: "Align text to the top of the cell."; icon: "align-top"; active: State.v-align == 0; clicked => { Api.command("valign-top"); } }
                 SmallButton { tip: "Middle Align"; tip-body: "Centre text between the top and bottom of the cell."; icon: "align-middle"; active: State.v-align == 1; clicked => { Api.command("valign-middle"); } }
                 SmallButton { tip: "Bottom Align"; tip-body: "Align text to the bottom of the cell."; icon: "align-bottom"; active: State.v-align == 2; clicked => { Api.command("valign-bottom"); } }
+                SmallButton { tip: "Align All Cells"; tip-body: "Align every cell on every sheet of this spreadsheet to the top, middle or bottom, whatever is selected."; icon: "align-all"; dropdown: true; clicked(x, y) => { Api.open-menu("valign-all", x, y); } drop-clicked(x, y) => { Api.open-menu("valign-all", x, y); } }
                 Rectangle { width: 4px; }
-                SmallButton { tip: "Wrap Text"; tip-body: "Wrap extra-long text onto several lines so you can see all of it."; icon: "wrap"; label: "Wrap Text"; active: State.is-wrap; clicked => { Api.command("wrap"); } }
+                SmallButton { tip: "Wrap Text"; tip-body: "Wrap extra-long text onto several lines so you can see all of it."; icon: "wrap"; label: "Wrap Text"; icon-only: root.level >= 2; active: State.is-wrap; clicked => { Api.command("wrap"); } }
             }
             HorizontalLayout {
                 spacing: 1px; alignment: start;
@@ -76,7 +79,7 @@ component HomeTab inherits HorizontalLayout {
                 SmallButton { tip: "Align Right (Ctrl+R)"; tip-body: "Align your content to the right."; icon: "align-right"; active: State.h-align == 3; clicked => { Api.command("align-right"); } }
                 SmallButton { tip: "Decrease Indent"; tip-body: "Move your content closer to the cell border."; icon: "indent-dec"; clicked => { Api.command("indent-dec"); } }
                 SmallButton { tip: "Increase Indent"; tip-body: "Move your content further from the cell border."; icon: "indent-inc"; clicked => { Api.command("indent-inc"); } }
-                SmallButton { tip: "Merge & Centre"; tip-body: "Combine the selected cells into one larger cell and centre its contents."; icon: "merge"; label: "Merge & Centre"; active: State.is-merged; dropdown: true; clicked => { Api.command("merge-center"); } drop-clicked(x, y) => { Api.open-menu("merge", x, y); } }
+                SmallButton { tip: "Merge & Centre"; tip-body: "Combine the selected cells into one larger cell and centre its contents."; icon: "merge"; label: "Merge & Centre"; icon-only: root.level >= 2; active: State.is-merged; dropdown: true; clicked => { Api.command("merge-center"); } drop-clicked(x, y) => { Api.open-menu("merge", x, y); } }
             }
         }
     }
@@ -97,7 +100,12 @@ component HomeTab inherits HorizontalLayout {
     }
     RibbonGroup {
         title: "Styles";
+        HorizontalLayout {
+        spacing: 2px;
+        BigButton { tip: "Format as Table"; tip-body: "Turn the data into a table, or change the style of the one you're in."; icon: "table-style"; label: "Format as\nTable"; clicked => { Api.command("table-styles"); } }
         BigButton { tip: "Conditional Formatting"; tip-body: "Spot trends and patterns by highlighting important values with colours and rules."; icon: "cond"; label: "Conditional\nFormatting"; dropdown: true; drop(x, y) => { Api.open-menu("cond", x, y); } }
+        BigButton { tip: "Cell Styles"; tip-body: "A set of ready-made looks for cells, such as headings, totals, and good and bad. You can add your own."; icon: "cell-styles"; label: "Cell\nStyles"; dropdown: true; drop(x, y) => { Api.open-menu("cell-styles", x, y); } }
+        }
     }
     RibbonGroup {
         title: "Cells";
@@ -114,9 +122,9 @@ component HomeTab inherits HorizontalLayout {
             spacing: 2px;
             VerticalLayout {
                 spacing: 0; alignment: start;
-                SmallButton { tip: "AutoSum (Alt+=)"; tip-body: "Add up the cells above or to the left. Use the arrow for Average, Count, Max and Min."; glyph: "Σ"; label: "AutoSum"; dropdown: true; clicked => { Api.command("autosum"); } drop-clicked(x, y) => { Api.open-menu("autosum", x, y); } }
-                SmallButton { tip: "Fill"; tip-body: "Continue a pattern or copy values into adjacent cells."; icon: "fill-down"; label: "Fill"; dropdown: true; clicked(x, y) => { Api.open-menu("fill", x, y); } drop-clicked(x, y) => { Api.open-menu("fill", x, y); } }
-                SmallButton { tip: "Clear"; tip-body: "Delete everything in the cells, or remove just the formats, contents or notes."; icon: "clear"; label: "Clear"; dropdown: true; clicked(x, y) => { Api.open-menu("clear", x, y); } drop-clicked(x, y) => { Api.open-menu("clear", x, y); } }
+                SmallButton { tip: "AutoSum (Alt+=)"; tip-body: "Add up the cells above or to the left. Use the arrow for Average, Count, Max and Min."; icon: "autosum"; label: "AutoSum"; icon-only: root.level >= 1; dropdown: true; clicked => { Api.command("autosum"); } drop-clicked(x, y) => { Api.open-menu("autosum", x, y); } }
+                SmallButton { tip: "Fill"; tip-body: "Continue a pattern or copy values into adjacent cells."; icon: "fill-down"; label: "Fill"; icon-only: root.level >= 1; dropdown: true; clicked(x, y) => { Api.open-menu("fill", x, y); } drop-clicked(x, y) => { Api.open-menu("fill", x, y); } }
+                SmallButton { tip: "Clear"; tip-body: "Delete everything in the cells, or remove just the formats, contents or notes."; icon: "clear"; label: "Clear"; icon-only: root.level >= 1; dropdown: true; clicked(x, y) => { Api.open-menu("clear", x, y); } drop-clicked(x, y) => { Api.open-menu("clear", x, y); } }
             }
             BigButton { tip: "Sort & Filter"; tip-body: "Organise your data so it's easier to analyse."; icon: "sort"; label: "Sort &\nFilter"; dropdown: true; drop(x, y) => { Api.open-menu("sortfilter", x, y); } }
             BigButton { tip: "Find & Select"; tip-body: "Find, replace or go to specific text, cells or types of content."; icon: "find"; label: "Find &\nSelect"; dropdown: true; drop(x, y) => { Api.open-menu("find", x, y); } }
@@ -131,19 +139,36 @@ component FormulasTab inherits HorizontalLayout {
         HorizontalLayout {
             spacing: 2px;
             BigButton { tip: "Insert Function (Shift+F3)"; tip-body: "Pick a function to use and get help filling in its arguments."; icon: "func"; label: "Insert\nFunction"; clicked => { Api.command("insert-function"); } }
-            BigButton { tip: "AutoSum (Alt+=)"; tip-body: "Add up the cells above or to the left. Use the arrow for Average, Count, Max and Min."; glyph: "Σ"; label: "AutoSum"; dropdown: true; split: true; clicked => { Api.command("autosum"); } drop(x, y) => { Api.open-menu("autosum", x, y); } }
-            BigButton { tip: "Financial"; tip-body: "Browse and insert financial functions."; glyph: "£"; label: "Financial"; dropdown: true; drop(x, y) => { Api.open-menu("fn:financial", x, y); } }
-            BigButton { tip: "Logical"; tip-body: "Browse and insert logical functions such as IF, AND and OR."; glyph: "?"; label: "Logical"; dropdown: true; drop(x, y) => { Api.open-menu("fn:logical", x, y); } }
-            BigButton { tip: "Text"; tip-body: "Browse and insert text functions."; glyph: "A"; label: "Text"; dropdown: true; drop(x, y) => { Api.open-menu("fn:text", x, y); } }
-            BigButton { tip: "Date & Time"; tip-body: "Browse and insert date and time functions."; glyph: "◷"; label: "Date &\nTime"; dropdown: true; drop(x, y) => { Api.open-menu("fn:date", x, y); } }
-            BigButton { tip: "Lookup & Reference"; tip-body: "Browse and insert lookup and reference functions such as XLOOKUP."; glyph: "⚲"; label: "Lookup &\nReference"; dropdown: true; drop(x, y) => { Api.open-menu("fn:lookup", x, y); } }
-            BigButton { tip: "Math & Trig"; tip-body: "Browse and insert maths and trigonometry functions."; glyph: "θ"; label: "Math &\nTrig"; dropdown: true; drop(x, y) => { Api.open-menu("fn:math", x, y); } }
-            BigButton { tip: "More Functions"; tip-body: "Browse statistical, information and other functions."; glyph: "…"; label: "More\nFunctions"; dropdown: true; drop(x, y) => { Api.open-menu("fn:more", x, y); } }
+            BigButton { tip: "AutoSum (Alt+=)"; tip-body: "Add up the cells above or to the left. Use the arrow for Average, Count, Max and Min."; icon: "autosum"; label: "AutoSum"; dropdown: true; split: true; clicked => { Api.command("autosum"); } drop(x, y) => { Api.open-menu("autosum", x, y); } }
+            BigButton { tip: "Financial"; tip-body: "Browse and insert financial functions."; icon: "fn-financial"; label: "Financial"; dropdown: true; drop(x, y) => { Api.open-menu("fn:financial", x, y); } }
+            BigButton { tip: "Logical"; tip-body: "Browse and insert logical functions such as IF, AND and OR."; icon: "fn-logical"; label: "Logical"; dropdown: true; drop(x, y) => { Api.open-menu("fn:logical", x, y); } }
+            BigButton { tip: "Text"; tip-body: "Browse and insert text functions."; icon: "fn-text"; label: "Text"; dropdown: true; drop(x, y) => { Api.open-menu("fn:text", x, y); } }
+            BigButton { tip: "Date & Time"; tip-body: "Browse and insert date and time functions."; icon: "fn-date"; label: "Date &\nTime"; dropdown: true; drop(x, y) => { Api.open-menu("fn:date", x, y); } }
+            BigButton { tip: "Lookup & Reference"; tip-body: "Browse and insert lookup and reference functions such as XLOOKUP."; icon: "fn-lookup"; label: "Lookup &\nReference"; dropdown: true; drop(x, y) => { Api.open-menu("fn:lookup", x, y); } }
+            BigButton { tip: "Math & Trig"; tip-body: "Browse and insert maths and trigonometry functions."; icon: "fn-math"; label: "Math &\nTrig"; dropdown: true; drop(x, y) => { Api.open-menu("fn:math", x, y); } }
+            BigButton { tip: "More Functions"; tip-body: "Browse statistical, information and other functions."; icon: "fn-more"; label: "More\nFunctions"; dropdown: true; drop(x, y) => { Api.open-menu("fn:more", x, y); } }
+        }
+    }
+    RibbonGroup {
+        title: "Defined Names";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { tip: "Name Manager (Ctrl+F3)"; tip-body: "See, add, change and delete the names in this workbook."; icon: "names"; label: "Name\nManager"; clicked => { Api.command("name-manager"); } }
+            VerticalLayout {
+                spacing: 0px; alignment: start;
+                SmallButton { tip: "Define Name"; tip-body: "Give the selected cells a name to use in formulas, such as VAT_Rate."; icon: "names"; label: "Define Name"; clicked => { Api.command("name-define"); } }
+                SmallButton { tip: "Use in Formula (F3)"; tip-body: "Put a name in the formula."; icon: "func"; label: "Use in Formula"; dropdown: true; clicked(x, y) => { Api.open-menu("names", x, y); } drop-clicked(x, y) => { Api.open-menu("names", x, y); } }
+                SmallButton { tip: "Create from Selection (Ctrl+Shift+F3)"; tip-body: "Make names from the labels beside the selected cells."; icon: "table"; label: "Create from Selection"; clicked => { Api.command("names-create"); } }
+            }
         }
     }
     RibbonGroup {
         title: "Formula Auditing";
-        BigButton { tip: "Show Formulas (Ctrl+`)"; tip-body: "Show the formula in each cell instead of its result."; glyph: "fx"; label: "Show\nFormulas"; active: State.show-formulas; clicked => { Api.command("show-formulas"); } }
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { tip: "Track Calculation"; tip-body: "Follow the selected cell back to the data it comes from and on to everything that uses it, a step at a time."; icon: "track"; label: "Track\nCalculation"; active: State.track-open; clicked => { Api.command(State.track-open ? "track-close" : "track"); } }
+            BigButton { tip: "Show Formulas (Ctrl+`)"; tip-body: "Show the formula in each cell instead of its result."; icon: "show-formulas"; label: "Show\nFormulas"; active: State.show-formulas; clicked => { Api.command("show-formulas"); } }
+        }
     }
     RibbonGroup {
         title: "Calculation";
@@ -160,22 +185,28 @@ component FormulasTab inherits HorizontalLayout {
 }
 
 component DataTab inherits HorizontalLayout {
+    // 0: every label; higher: more buttons shown as icons only
+    in property <int> level;
     spacing: 0; alignment: start;
+    RibbonGroup {
+        title: "Get Data";
+        BigButton { tip: "Import Data"; tip-body: "Bring in data from a file: CSV or text, PDF tables, another workbook, a web page, JSON, XML or a Word document. You see it first and choose what goes where."; icon: "import"; label: "Import\nData"; dropdown: true; split: true; clicked => { Api.command("import"); } drop(x, y) => { Api.open-menu("import", x, y); } }
+    }
     RibbonGroup {
         title: "Sort & Filter";
         HorizontalLayout {
             spacing: 2px;
             VerticalLayout {
                 spacing: 0; alignment: start;
-                SmallButton { tip: "Sort A to Z"; tip-body: "Sort from lowest to highest."; glyph: "A↓Z"; clicked => { Api.command("sort-az"); } }
-                SmallButton { tip: "Sort Z to A"; tip-body: "Sort from highest to lowest."; glyph: "Z↓A"; clicked => { Api.command("sort-za"); } }
+                SmallButton { tip: "Sort A to Z"; tip-body: "Sort from lowest to highest."; icon: "sort-az"; clicked => { Api.command("sort-az"); } }
+                SmallButton { tip: "Sort Z to A"; tip-body: "Sort from highest to lowest."; icon: "sort-za"; clicked => { Api.command("sort-za"); } }
             }
             BigButton { tip: "Sort"; tip-body: "Sort by several columns or with custom options."; icon: "sort"; label: "Sort"; clicked => { Api.command("sort-dialog"); } }
             BigButton { tip: "Filter (Ctrl+Shift+L)"; tip-body: "Turn on filtering, then use the arrows in the column headers to narrow down the data."; icon: "filter"; label: "Filter"; active: State.filter-on; clicked => { Api.command("filter"); } }
             VerticalLayout {
                 spacing: 0; alignment: start;
-                SmallButton { tip: "Clear"; tip-body: "Clear the filters in the current range."; icon: "filter-clear"; label: "Clear"; enabled: State.filter-on; clicked => { Api.command("filter-clear"); } }
-                SmallButton { tip: "Reapply (Ctrl+Alt+L)"; tip-body: "Reapply the filters in the current range after the data has changed."; icon: "reapply"; label: "Reapply"; enabled: State.filter-on; clicked => { Api.command("filter-reapply"); } }
+                SmallButton { tip: "Clear"; tip-body: "Clear the filters in the current range."; icon: "filter-clear"; label: "Clear"; icon-only: root.level >= 2; enabled: State.filter-on; clicked => { Api.command("filter-clear"); } }
+                SmallButton { tip: "Reapply (Ctrl+Alt+L)"; tip-body: "Reapply the filters in the current range after the data has changed."; icon: "reapply"; label: "Reapply"; icon-only: root.level >= 2; enabled: State.filter-on; clicked => { Api.command("filter-reapply"); } }
             }
         }
     }
@@ -184,8 +215,10 @@ component DataTab inherits HorizontalLayout {
         HorizontalLayout {
             spacing: 2px;
             BigButton { tip: "Text to Columns"; tip-body: "Split one column of text into several, for example first and last names."; icon: "text-cols"; label: "Text to\nColumns"; clicked => { Api.command("text-to-columns"); } }
+            BigButton { tip: "Flash Fill (Ctrl+E)"; tip-body: "Fill in the rest of a column from an example or two. Type what you want beside your data, such as a first name taken from a full name, then use this."; icon: "flash-fill"; label: "Flash\nFill"; clicked => { Api.command("flash-fill"); } }
             BigButton { tip: "Convert to Text"; tip-body: "Turn the selected cells into text in one step, the same as Text to Columns with Delimited, Tab and column format Text. Handy for codes and numbers that must keep their leading zeros."; icon: "convert-text"; label: "Convert\nto Text"; clicked => { Api.command("convert-text"); } }
             BigButton { tip: "Remove Duplicates"; tip-body: "Delete duplicate rows. You choose which columns to check."; icon: "dedupe"; label: "Remove\nDuplicates"; clicked => { Api.command("remove-duplicates"); } }
+            BigButton { tip: "Fix Misspellings"; tip-body: "Find entries that are nearly the same as another, such as Rfance for France, and rename them."; icon: "spelling"; label: "Fix\nMisspellings"; clicked => { Api.command("spelling"); } }
             BigButton { tip: "Data Validation"; tip-body: "Choose what can be typed into cells: whole numbers, dates, a list of choices, text of a set length or a custom rule. Use the arrow to circle invalid data."; icon: "validation"; label: "Data\nValidation"; dropdown: true; split: true; clicked => { Api.command("data-validation"); } drop(x, y) => { Api.open-menu("dv-menu", x, y); } }
         }
     }
@@ -197,14 +230,16 @@ component DataTab inherits HorizontalLayout {
             BigButton { tip: "Ungroup (Alt+Shift+Left)"; tip-body: "Remove grouping from rows or columns."; icon: "ungroup"; label: "Ungroup"; dropdown: true; split: true; clicked => { Api.command("ungroup"); } drop(x, y) => { Api.open-menu("ungroup", x, y); } }
             VerticalLayout {
                 spacing: 0; alignment: start;
-                SmallButton { tip: "Show Detail"; tip-body: "Expand a collapsed group."; icon: "show-detail"; label: "Show Detail"; clicked => { Api.command("show-detail"); } }
-                SmallButton { tip: "Hide Detail"; tip-body: "Collapse a group."; icon: "hide-detail"; label: "Hide Detail"; clicked => { Api.command("hide-detail"); } }
+                SmallButton { tip: "Show Detail"; tip-body: "Expand a collapsed group."; icon: "show-detail"; label: "Show Detail"; icon-only: root.level >= 1; clicked => { Api.command("show-detail"); } }
+                SmallButton { tip: "Hide Detail"; tip-body: "Collapse a group."; icon: "hide-detail"; label: "Hide Detail"; icon-only: root.level >= 1; clicked => { Api.command("hide-detail"); } }
             }
         }
     }
     RibbonGroup {
         title: "Queries & Connections";
-        BigButton { tip: "Edit Links"; tip-body: "See the other workbooks this file takes data from, where the links are, and update, change or break them."; icon: "links"; label: "Edit\nLinks"; clicked => { Api.command("edit-links"); } }
+        HorizontalLayout {
+            BigButton { tip: "Edit Links"; tip-body: "See the other workbooks this file takes data from, where the links are, and update, change or break them."; icon: "links"; label: "Edit\nLinks"; clicked => { Api.command("edit-links"); } }
+        }
     }
 }
 
@@ -220,6 +255,10 @@ component ViewTab inherits HorizontalLayout {
         }
     }
     RibbonGroup {
+        title: "Focus";
+        BigButton { tip: "Focus Cell"; tip-body: "Highlight the row and column of the selected cell. Use the arrow for its colour, and to have it show while you use Find and Replace."; icon: "focus-cell"; label: "Focus\nCell"; active: State.focus-on; dropdown: true; split: true; clicked => { Api.command("focus-cell"); } drop(x, y) => { Api.open-menu("focus-cell", x, y); } }
+    }
+    RibbonGroup {
         title: "Workbook Views";
         HorizontalLayout {
             spacing: 2px;
@@ -233,7 +272,7 @@ component ViewTab inherits HorizontalLayout {
             spacing: 2px;
             BigButton { tip: "Zoom In"; tip-body: "Make everything bigger."; icon: "zoom-in"; label: "Zoom In"; clicked => { Api.command("zoom-in"); } }
             BigButton { tip: "Zoom Out"; tip-body: "Make everything smaller."; icon: "zoom-out"; label: "Zoom Out"; clicked => { Api.command("zoom-out"); } }
-            BigButton { tip: "100%"; tip-body: "Zoom to normal size."; glyph: "1:1"; label: "100%"; clicked => { Api.command("zoom-100"); } }
+            BigButton { tip: "100%"; tip-body: "Zoom to normal size."; icon: "zoom-100"; label: "100%"; clicked => { Api.command("zoom-100"); } }
             BigButton { tip: "Zoom to Selection"; tip-body: "Zoom so the selected cells fill the window."; icon: "find"; label: "Zoom to\nSelection"; clicked => { Api.command("zoom-selection"); } }
         }
     }
@@ -249,6 +288,7 @@ component InsertTab inherits HorizontalLayout {
         title: "Tables";
         HorizontalLayout {
             spacing: 2px;
+            BigButton { tip: "Table (Ctrl+T)"; tip-body: "Turn the data into a table that's easy to sort, filter and format, and that grows as you add to it."; icon: "table"; label: "Table"; clicked => { Api.command("table-insert"); } }
             BigButton { tip: "PivotTable"; tip-body: "Arrange and summarise complex data in a PivotTable."; icon: "pivot"; label: "PivotTable"; clicked => { Api.command("pivot-insert"); } }
         }
     }
@@ -262,6 +302,20 @@ component InsertTab inherits HorizontalLayout {
             BigButton { tip: "Insert Pie or Doughnut Chart"; tip-body: "Show the proportions of a whole."; icon: "chart-pie"; label: "Pie"; dropdown: true; split: true; clicked => { Api.command("chart-insert:pie:0"); } drop(x, y) => { Api.open-menu("chart-insert:pie", x, y); } }
             BigButton { tip: "Insert Area Chart"; tip-body: "Show trends over time and draw attention to the total value."; icon: "chart-area"; label: "Area"; dropdown: true; split: true; clicked => { Api.command("chart-insert:area:0"); } drop(x, y) => { Api.open-menu("chart-insert:area", x, y); } }
             BigButton { tip: "Insert Scatter (X, Y) Chart"; tip-body: "Show the relationship between sets of values."; icon: "chart-scatter"; label: "Scatter"; clicked => { Api.command("chart-insert:scatter:0"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Filters";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { tip: "Slicer"; tip-body: "Filter a PivotTable or a table by clicking buttons on the sheet."; icon: "slicer"; label: "Slicer"; clicked => { Api.command("slicer-insert"); } }
+            BigButton { tip: "Timeline"; tip-body: "Filter a PivotTable by dates, in years, quarters, months or days."; icon: "timeline"; label: "Timeline"; clicked => { Api.command("timeline-insert"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Links";
+        HorizontalLayout {
+            BigButton { tip: "Link (Ctrl+K)"; tip-body: "Link the cell to a web page, an email address, a file or another place in this workbook."; icon: "links"; label: "Link"; clicked => { Api.command("link"); } }
         }
     }
 }
@@ -329,6 +383,26 @@ component PivotTab inherits HorizontalLayout {
         }
     }
     RibbonGroup {
+        title: "Active Field";
+        VerticalLayout {
+            spacing: 2px; alignment: start; padding-top: 6px;
+            SmallButton { tip: "Expand Field"; tip-body: "Show what's in every group of the selected field."; icon: "show-detail"; label: "Expand Field"; clicked => { Api.command("pivot-expand"); } }
+            SmallButton { tip: "Collapse Field"; tip-body: "Hide what's in every group of the selected field, leaving its totals. To do one group, use the button beside its name."; icon: "hide-detail"; label: "Collapse Field"; clicked => { Api.command("pivot-collapse"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Filter";
+        HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                spacing: 2px; alignment: start; padding-top: 6px;
+                SmallButton { tip: "Insert Slicer"; tip-body: "Filter this PivotTable by clicking buttons on the sheet."; icon: "slicer"; label: "Insert Slicer"; clicked => { Api.command("slicer-insert"); } }
+                SmallButton { tip: "Insert Timeline"; tip-body: "Filter this PivotTable by dates."; icon: "timeline"; label: "Insert Timeline"; clicked => { Api.command("timeline-insert"); } }
+            }
+            BigButton { tip: "Filter Connections"; tip-body: "Choose which slicers and timelines filter this PivotTable."; icon: "links"; label: "Filter\nConnections"; clicked => { Api.command("pivot-links"); } }
+        }
+    }
+    RibbonGroup {
         title: "Data";
         HorizontalLayout {
             spacing: 2px;
@@ -346,11 +420,20 @@ component PivotTab inherits HorizontalLayout {
         }
     }
     RibbonGroup {
+        title: "Group";
+        VerticalLayout {
+            spacing: 2px; alignment: start; padding-top: 6px;
+            SmallButton { tip: "Group Selection (Alt+Shift+Right)"; tip-body: "Put the selected labels together as a group, or one number's field into ranges."; icon: "group"; label: "Group Selection"; clicked => { Api.command("group"); } }
+            SmallButton { tip: "Ungroup (Alt+Shift+Left)"; tip-body: "Break up the selected groups or ranges."; icon: "ungroup"; label: "Ungroup"; clicked => { Api.command("ungroup"); } }
+        }
+    }
+    RibbonGroup {
         title: "Actions";
         HorizontalLayout {
             spacing: 2px;
             BigButton { tip: "Show Details"; tip-body: "List the source rows behind the selected value on a new sheet."; icon: "details"; label: "Show\nDetails"; clicked => { Api.command("pivot-details"); } }
             BigButton { tip: "Clear"; tip-body: "Remove fields, formatting and filters from the PivotTable."; icon: "clear"; label: "Clear"; dropdown: true; drop(x, y) => { Api.open-menu("pivot-clear", x, y); } }
+            BigButton { tip: "Calculated Fields and Items"; tip-body: "Add a field worked out from the others, such as =Net/Units, or an item worked out from others of its field, such as =North+South."; icon: "calc"; label: "Calculated\nField"; dropdown: true; drop(x, y) => { Api.open-menu("pivot-calcs", x, y); } }
             BigButton { tip: "PivotChart"; tip-body: "Chart the data in this PivotTable."; icon: "chart-column"; label: "PivotChart"; clicked => { Api.command("pivot-chart"); } }
         }
     }
@@ -358,11 +441,69 @@ component PivotTab inherits HorizontalLayout {
         title: "Show";
         HorizontalLayout {
             spacing: 2px;
-            BigButton { tip: "Field List"; tip-body: "Show or hide the PivotTable Fields pane."; icon: "field-list"; label: "Field\nList"; active: State.pivot-pane; clicked => { Api.command("pivot-field-list"); } }
+            VerticalLayout {
+                spacing: 2px; alignment: start; padding-top: 6px;
+                SmallButton { tip: "Field List"; tip-body: "Show or hide the PivotTable Fields pane."; icon: "field-list"; label: "Field List"; active: State.pivot-pane; clicked => { Api.command("pivot-field-list"); } }
+                SmallButton { tip: "+/- Buttons"; tip-body: "Show or hide the buttons that expand and collapse groups."; icon: "group"; label: "+/- Buttons"; active: State.pivot-buttons; clicked => { Api.command("pivot-buttons"); } }
+            }
         }
     }
 }
 
+
+component CheckButton inherits SmallButton {
+    in property <bool> on;
+    icon: on ? "check" : ""; glyph: on ? "" : "☐"; glyph-font: "DejaVu Sans";
+}
+
+component TableTab inherits HorizontalLayout {
+    spacing: 0; alignment: start;
+    RibbonGroup {
+        title: "Properties";
+        VerticalLayout {
+            spacing: 2px; alignment: start; padding-top: 6px;
+            Text { text: "Table Name:"; font-size: 11px; color: Theme.muted; }
+            ComboLike { tip: "Table Name"; tip-body: "Formulas use this name, as in =SUM(Sales[Amount])."; width: 130px; value: State.table-name; clicked(x, y) => { Api.command("table-rename"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Tools";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { tip: "Resize Table"; tip-body: "Add or remove rows and columns by giving the table a new range."; icon: "select-data"; label: "Resize\nTable"; clicked => { Api.command("table-resize"); } }
+            BigButton { tip: "Summarise with PivotTable"; tip-body: "Arrange and summarise the table's data in a PivotTable."; icon: "pivot"; label: "PivotTable"; clicked => { Api.command("pivot-insert"); } }
+            BigButton { tip: "Remove Duplicates"; tip-body: "Delete rows that repeat others in the table."; icon: "dedupe"; label: "Remove\nDuplicates"; clicked => { Api.command("remove-duplicates"); } }
+            BigButton { tip: "Insert Slicer"; tip-body: "Filter this table by clicking buttons on the sheet."; icon: "slicer"; label: "Insert\nSlicer"; clicked => { Api.command("slicer-insert"); } }
+            BigButton { tip: "Convert to Range"; tip-body: "Turn the table back into ordinary cells. The data and its look stay."; icon: "grid-view"; label: "Convert\nto Range"; clicked => { Api.command("table-to-range"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Table Style Options";
+        HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                spacing: 0; alignment: start;
+                CheckButton { tip: "Header Row"; tip-body: "Show the row of headings."; on: State.table-header; label: "Header Row"; clicked => { Api.command("table-header"); } }
+                CheckButton { tip: "Total Row"; tip-body: "Show a row of totals at the end."; on: State.table-totals; label: "Total Row"; clicked => { Api.command("table-totals"); } }
+                CheckButton { tip: "Banded Rows"; tip-body: "Shade every other row."; on: State.table-rows; label: "Banded Rows"; clicked => { Api.command("table-rows"); } }
+            }
+            VerticalLayout {
+                spacing: 0; alignment: start;
+                CheckButton { tip: "First Column"; tip-body: "Make the first column stand out."; on: State.table-first; label: "First Column"; clicked => { Api.command("table-first"); } }
+                CheckButton { tip: "Last Column"; tip-body: "Make the last column stand out."; on: State.table-last; label: "Last Column"; clicked => { Api.command("table-last"); } }
+                CheckButton { tip: "Banded Columns"; tip-body: "Shade every other column."; on: State.table-cols; label: "Banded Columns"; clicked => { Api.command("table-cols"); } }
+            }
+            VerticalLayout {
+                spacing: 0; alignment: start;
+                CheckButton { tip: "Filter Button"; tip-body: "Show the buttons that sort and filter each column."; on: State.table-filter; label: "Filter Button"; clicked => { Api.command("filter"); } }
+            }
+        }
+    }
+    RibbonGroup {
+        title: "Table Styles";
+        BigButton { tip: "Table Styles"; tip-body: "Choose colours for the table."; icon: "table-style"; label: "Table\nStyles"; clicked => { Api.command("table-styles"); } }
+    }
+}
 
 component PageLayoutTab inherits HorizontalLayout {
     spacing: 0; alignment: start;
@@ -408,6 +549,8 @@ component PageLayoutTab inherits HorizontalLayout {
 }
 
 component ReviewTab inherits HorizontalLayout {
+    // 0: every label; higher: more buttons shown as icons only
+    in property <int> level;
     spacing: 0; alignment: start;
     RibbonGroup {
         title: "Notes";
@@ -417,20 +560,212 @@ component ReviewTab inherits HorizontalLayout {
             BigButton { tip: "Delete Note"; tip-body: "Delete the notes in the selected cells. Use the arrow to delete all notes on the sheet or in the workbook."; icon: "comment-delete"; label: "Delete"; dropdown: true; split: true; clicked => { Api.command("note-delete"); } drop(x, y) => { Api.open-menu("notes-delete", x, y); } }
             VerticalLayout {
                 spacing: 0; alignment: start;
-                SmallButton { tip: "Previous Note"; tip-body: "Go to the previous note on this sheet."; icon: "comment-prev"; label: "Previous Note"; clicked => { Api.command("note-prev"); } }
-                SmallButton { tip: "Next Note"; tip-body: "Go to the next note on this sheet."; icon: "comment-next"; label: "Next Note"; clicked => { Api.command("note-next"); } }
+                SmallButton { tip: "Previous Note"; tip-body: "Go to the previous note on this sheet."; icon: "comment-prev"; label: "Previous Note"; icon-only: root.level >= 2; clicked => { Api.command("note-prev"); } }
+                SmallButton { tip: "Next Note"; tip-body: "Go to the next note on this sheet."; icon: "comment-next"; label: "Next Note"; icon-only: root.level >= 2; clicked => { Api.command("note-next"); } }
             }
             VerticalLayout {
                 spacing: 0; alignment: start;
-                SmallButton { tip: "Show/Hide Note"; tip-body: "Keep this cell's note on screen, or hide it again."; icon: "note"; label: "Show/Hide Note"; enabled: State.has-note; clicked => { Api.command("note-toggle"); } }
-                SmallButton { tip: "Show All Notes"; tip-body: "Show every note on the sheet."; icon: "comment-show"; label: "Show All Notes"; active: State.show-all-notes; clicked => { Api.command("notes-show-all"); } }
+                SmallButton { tip: "Show/Hide Note"; tip-body: "Keep this cell's note on screen, or hide it again."; icon: "note"; label: "Show/Hide Note"; icon-only: root.level >= 1; enabled: State.has-note; clicked => { Api.command("note-toggle"); } }
+                SmallButton { tip: "Show All Notes"; tip-body: "Show every note on the sheet."; icon: "comment-show"; label: "Show All Notes"; icon-only: root.level >= 1; active: State.show-all-notes; clicked => { Api.command("notes-show-all"); } }
             }
+        }
+    }
+    RibbonGroup {
+        title: "Protect";
+        HorizontalLayout {
+            spacing: 2px;
+            BigButton { tip: State.sheet-protected ? "Unprotect Sheet" : "Protect Sheet"; tip-body: "Stop others from changing this sheet, except in ways you choose and in cells that aren't locked (Format Cells > Protection)."; icon: State.sheet-protected ? "unlock" : "lock"; label: State.sheet-protected ? "Unprotect\nSheet" : "Protect\nSheet"; clicked => { Api.command("protect-sheet"); } }
+            BigButton { tip: State.book-protected ? "Unprotect Workbook" : "Protect Workbook"; tip-body: "Stop sheets from being added, deleted, renamed, moved, hidden or shown."; icon: "lock-book"; label: State.book-protected ? "Unprotect\nWorkbook" : "Protect\nWorkbook"; clicked => { Api.command("protect-book"); } }
+            BigButton { tip: "File Password"; tip-body: "Encrypt the file with a password, which is then needed to open it. Add, change or remove it; it takes effect when you next save."; icon: "key"; label: "File\nPassword"; clicked => { Api.command("file-password"); } }
         }
     }
     RibbonGroup {
         title: "Links";
         BigButton { tip: "Edit Links"; tip-body: "See the other workbooks this file takes data from, where the links are, and update, change or break them."; icon: "links"; label: "Edit\nLinks"; clicked => { Api.command("edit-links"); } }
     }
+    RibbonGroup {
+        title: "Tidy Up";
+        BigButton { tip: "Find Unused Data"; tip-body: "Look for whole sheets that the rest of the workbook doesn't use and that take no data from elsewhere, and choose which to delete. Sheets that are partly used aren't listed."; icon: "unused"; label: "Find Unused\nData"; clicked => { Api.command("bloat"); } }
+    }
+}
+
+component StripArrow inherits Rectangle {
+    in property <string> glyph;
+    in property <string> tip;
+    callback clicked();
+    width: 18px; height: 100%;
+    background: ta.has-hover ? Theme.hover : Theme.panel;
+    border-width: 1px; border-color: Theme.border; border-radius: 3px;
+    Text { text: root.glyph; font-family: "DejaVu Sans"; font-size: 9px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        scroll-event(e) => { return reject; }
+    }
+}
+
+// Holds a tab's buttons. When the window is too narrow for them, arrows at the ends (or the mouse
+// wheel) slide them along, as in Excel.
+component RibbonStrip inherits Rectangle {
+    // width the buttons take up
+    in property <length> needed;
+    out property <length> offset: -min(root.pos, root.most);
+    property <length> pos;
+    property <length> most: max(0px, root.needed - root.width);
+    function slide(by: length) { root.pos = max(0px, min(root.most, min(root.pos, root.most) + by)); }
+    horizontal-stretch: 1;
+    min-width: 0px; preferred-width: 0px;
+    clip: true;
+    TouchArea {
+        scroll-event(e) => {
+            if root.most <= 0px { return reject; }
+            root.slide(-(abs(e.delta-y) > abs(e.delta-x) ? e.delta-y : e.delta-x));
+            return accept;
+        }
+        @children
+    }
+    if root.offset < 0px: StripArrow { x: 0; glyph: "◀"; tip: "Show the buttons to the left"; clicked => { root.slide(-root.width * 0.6); } }
+    if -root.offset < root.most: StripArrow { x: parent.width - self.width; glyph: "▶"; tip: "Show the buttons to the right"; clicked => { root.slide(root.width * 0.6); } }
+}
+
+// Drops labels in stages as the window narrows. The hidden copies measure each stage.
+component HomeTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    m0 := HomeTab { visible: false; level: 0; width: self.preferred-width; height: 100%; }
+    m1 := HomeTab { visible: false; level: 1; width: self.preferred-width; height: 100%; }
+    tab := HomeTab {
+        x: root.offset; width: self.preferred-width; height: 100%;
+        level: m0.preferred-width <= root.width ? 0 : m1.preferred-width <= root.width ? 1 : 2;
+    }
+}
+
+// Drops labels in stages as the window narrows. The hidden copies measure each stage.
+component DataTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    m0 := DataTab { visible: false; level: 0; width: self.preferred-width; height: 100%; }
+    m1 := DataTab { visible: false; level: 1; width: self.preferred-width; height: 100%; }
+    tab := DataTab {
+        x: root.offset; width: self.preferred-width; height: 100%;
+        level: m0.preferred-width <= root.width ? 0 : m1.preferred-width <= root.width ? 1 : 2;
+    }
+}
+
+// Drops labels in stages as the window narrows. The hidden copies measure each stage.
+component ReviewTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    m0 := ReviewTab { visible: false; level: 0; width: self.preferred-width; height: 100%; }
+    m1 := ReviewTab { visible: false; level: 1; width: self.preferred-width; height: 100%; }
+    tab := ReviewTab {
+        x: root.offset; width: self.preferred-width; height: 100%;
+        level: m0.preferred-width <= root.width ? 0 : m1.preferred-width <= root.width ? 1 : 2;
+    }
+}
+
+component FormulasTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    tab := FormulasTab { x: root.offset; width: self.preferred-width; height: 100%; }
+}
+
+component ViewTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    tab := ViewTab { x: root.offset; width: self.preferred-width; height: 100%; }
+}
+
+component InsertTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    tab := InsertTab { x: root.offset; width: self.preferred-width; height: 100%; }
+}
+
+component PageLayoutTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    tab := PageLayoutTab { x: root.offset; width: self.preferred-width; height: 100%; }
+}
+
+component ChartDesignTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    tab := ChartDesignTab { x: root.offset; width: self.preferred-width; height: 100%; }
+}
+
+component PivotTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    tab := PivotTab { x: root.offset; width: self.preferred-width; height: 100%; }
+}
+
+component TableTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    tab := TableTab { x: root.offset; width: self.preferred-width; height: 100%; }
+}
+
+// For the selected slicer or timeline
+component SlicerTab inherits HorizontalLayout {
+    property <bool> dates: State.slicer-kind == 3;
+    spacing: 0; alignment: start;
+    RibbonGroup {
+        title: root.dates ? "Timeline" : "Slicer";
+        HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                spacing: 2px; alignment: start; padding-top: 6px;
+                Text { text: root.dates ? "Timeline Caption:" : "Slicer Caption:"; font-size: 11px; color: Theme.muted; }
+                ComboLike { tip: "Caption"; tip-body: "What's written at the top."; width: 130px; value: State.slicer-caption; clicked(x, y) => { Api.command("slicer-caption"); } }
+            }
+            BigButton { tip: root.dates ? "Timeline Settings" : "Slicer Settings"; tip-body: "Its name and caption, and how its items are sorted and shown."; icon: "manage"; label: "Settings"; clicked => { Api.command("slicer-settings"); } }
+            BigButton { tip: "Report Connections"; tip-body: "Choose which PivotTables this filters. They have to be made from the same data."; icon: "links"; label: "Report\nConnections"; enabled: State.slicer-kind != 2; clicked => { Api.command("slicer-links"); } }
+            BigButton { tip: "Clear Filter (Alt+C)"; tip-body: "Show everything again."; icon: "filter-clear"; label: "Clear\nFilter"; clicked => { Api.command("slicer-clear"); } }
+        }
+    }
+    RibbonGroup {
+        title: "Styles";
+        BigButton { tip: "Styles"; tip-body: "Choose its colours."; icon: "table-style"; label: "Styles"; dropdown: true; drop(x, y) => { Api.open-menu("slicer-styles", x, y); } }
+    }
+    if !root.dates: RibbonGroup {
+        title: "Buttons";
+        VerticalLayout {
+            spacing: 4px; alignment: start; padding-top: 6px;
+            HorizontalLayout { spacing: 6px; Text { width: 56px; text: "Columns:"; font-size: 11.5px; vertical-alignment: center; color: Theme.text; } ComboLike { tip: "Columns"; tip-body: "How many buttons go side by side."; width: 76px; value: State.slicer-columns; clicked(x, y) => { Api.command("slicer-columns"); } } }
+            HorizontalLayout { spacing: 6px; Text { width: 56px; text: "Height:"; font-size: 11.5px; vertical-alignment: center; color: Theme.text; } ComboLike { tip: "Button Height"; tip-body: "How tall each button is."; width: 76px; value: State.slicer-item-height; clicked(x, y) => { Api.command("slicer-item-height"); } } }
+        }
+    }
+    RibbonGroup {
+        title: "Size";
+        VerticalLayout {
+            spacing: 4px; alignment: start; padding-top: 6px;
+            HorizontalLayout { spacing: 6px; Text { width: 44px; text: "Height:"; font-size: 11.5px; vertical-alignment: center; color: Theme.text; } ComboLike { tip: "Height"; tip-body: "How tall it is."; width: 76px; value: State.slicer-height; clicked(x, y) => { Api.command("slicer-height"); } } }
+            HorizontalLayout { spacing: 6px; Text { width: 44px; text: "Width:"; font-size: 11.5px; vertical-alignment: center; color: Theme.text; } ComboLike { tip: "Width"; tip-body: "How wide it is."; width: 76px; value: State.slicer-width; clicked(x, y) => { Api.command("slicer-width"); } } }
+        }
+    }
+    if root.dates: RibbonGroup {
+        title: "Show";
+        HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                spacing: 2px; alignment: start; padding-top: 6px;
+                CheckButton { label: "Header"; on: State.slicer-header; clicked => { Api.command("slicer-show:header"); } }
+                CheckButton { label: "Scrollbar"; on: State.slicer-bar; clicked => { Api.command("slicer-show:bar"); } }
+            }
+            VerticalLayout {
+                spacing: 2px; alignment: start; padding-top: 6px;
+                CheckButton { label: "Selection Label"; on: State.slicer-label; clicked => { Api.command("slicer-show:label"); } }
+                CheckButton { label: "Time Level"; on: State.slicer-levels; clicked => { Api.command("slicer-show:levels"); } }
+            }
+        }
+    }
+    RibbonGroup {
+        title: "Arrange";
+        HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                spacing: 2px; alignment: start; padding-top: 6px;
+                SmallButton { tip: "Bring to Front"; tip-body: "Put this over the other slicers."; icon: "align-all-top"; label: "Bring to Front"; clicked => { Api.command("slicer-front"); } }
+                SmallButton { tip: "Send to Back"; tip-body: "Put this behind the other slicers."; icon: "align-all-bottom"; label: "Send to Back"; clicked => { Api.command("slicer-back"); } }
+            }
+            BigButton { tip: "Delete (Delete)"; tip-body: "Take this off the sheet. What it hides shows again, unless the report hides it itself."; icon: "delete"; label: "Delete"; clicked => { Api.command("slicer-delete"); } }
+        }
+    }
+}
+
+component SlicerTabHost inherits RibbonStrip {
+    needed: tab.preferred-width;
+    tab := SlicerTab { x: root.offset; width: self.preferred-width; height: 100%; }
 }
 
 export component Ribbon inherits Rectangle {
@@ -451,6 +786,8 @@ export component Ribbon inherits Rectangle {
                 TabHeader { label: "Review"; index: 9; }
                 TabHeader { label: "View"; index: 4; }
                 if State.chart-selected: TabHeader { label: "Chart Design"; index: 6; contextual: true; }
+                if State.slicer-kind != 0: TabHeader { label: State.slicer-kind == 3 ? "Timeline" : "Slicer"; index: 11; contextual: true; }
+                if State.table-active: TabHeader { label: "Table Design"; index: 10; contextual: true; }
                 if State.pivot-active: TabHeader { label: "PivotTable Analyze"; index: 7; contextual: true; }
             }
         }
@@ -461,15 +798,17 @@ export component Ribbon inherits Rectangle {
             border-radius: 6px;
             HorizontalLayout {
                 padding-left: 4px; padding-right: 4px;
-                if State.ribbon-tab == 1: HomeTab { }
-                if State.ribbon-tab == 2: FormulasTab { }
-                if State.ribbon-tab == 3: DataTab { }
-                if State.ribbon-tab == 4: ViewTab { }
-                if State.ribbon-tab == 5: InsertTab { }
-                if State.ribbon-tab == 8: PageLayoutTab { }
-                if State.ribbon-tab == 9: ReviewTab { }
-                if State.ribbon-tab == 6 && State.chart-selected: ChartDesignTab { }
-                if State.ribbon-tab == 7 && State.pivot-active: PivotTab { }
+                if State.ribbon-tab == 1: HomeTabHost { }
+                if State.ribbon-tab == 2: FormulasTabHost { }
+                if State.ribbon-tab == 3: DataTabHost { }
+                if State.ribbon-tab == 4: ViewTabHost { }
+                if State.ribbon-tab == 5: InsertTabHost { }
+                if State.ribbon-tab == 8: PageLayoutTabHost { }
+                if State.ribbon-tab == 9: ReviewTabHost { }
+                if State.ribbon-tab == 6 && State.chart-selected: ChartDesignTabHost { }
+                if State.ribbon-tab == 10 && State.table-active: TableTabHost { }
+                if State.ribbon-tab == 7 && State.pivot-active: PivotTabHost { }
+                if State.ribbon-tab == 11 && State.slicer-kind != 0: SlicerTabHost { }
             }
         }
         Rectangle { height: 4px; }

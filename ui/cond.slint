@@ -1,0 +1,396 @@
+// Conditional formatting: the galleries beside the menu, the quick windows, the rule editor and
+// the rules manager.
+import { Button, CheckBox, LineEdit, ComboBox, ListView, ScrollView } from "std-widgets.slint";
+import { Theme, Api, DialogFrame, TipArea, CfIcon, IconVM, CfgVM, CfgRowVM, CePreview } from "common.slint";
+import { Dlg, Field, Radio, Buttons } from "dialogs.slint";
+
+component IconStrip inherits HorizontalLayout {
+    in property <[IconVM]> icons;
+    in property <length> size: 16px;
+    spacing: 4px; alignment: start;
+    for i in root.icons: Rectangle { width: root.size; CfIcon { width: root.size; height: root.size; d: i.d; c: i.c; d2: i.d2; c2: i.c2; } }
+}
+
+// One choice in a gallery: a data bar, a colour scale or an icon set
+component GalleryItem inherits Rectangle {
+    in property <CfgVM> g;
+    callback picked(string);
+    width: g.kind == 2 ? 112px : 48px; height: g.kind == 2 ? 26px : 44px;
+    border-radius: 3px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    border-width: ta.has-hover ? 1px : 0px; border-color: Theme.brand;
+    if g.kind != 2: Rectangle {
+        x: 6px; y: 5px; width: 36px; height: 34px; clip: true;
+        background: white; border-width: 1px; border-color: #b8b8c0;
+        if g.kind == 0: Rectangle {
+            for w[i] in [0.45, 0.85, 0.65]: Rectangle {
+                x: 1px; y: 1px + i * 11px; height: 10px; width: 34px * w;
+                background: g.solid ? g.c1 : @linear-gradient(90deg, g.c1 0%, g.c1.mix(white, 0.12) 100%);
+            }
+        }
+        if g.kind == 1: Rectangle {
+            for c[i] in [g.c1, g.c2, g.c3]: Rectangle { x: 1px; width: 34px; y: 1px + i * 10.7px; height: 10.7px; background: c; }
+        }
+    }
+    if g.kind == 2: IconStrip { x: 6px; y: 5px; width: 100px; height: 16px; icons: g.icons; }
+    ta := TipArea { mouse-cursor: pointer; tip: root.g.tip; clicked => { root.picked(root.g.cmd); } }
+    accessible-role: button; accessible-label: root.g.tip;
+}
+
+export component CondGallery inherits VerticalLayout {
+    in property <[CfgRowVM]> rows;
+    callback picked(string);
+    spacing: 1px; padding: 4px;
+    for r in root.rows: VerticalLayout {
+        if r.title != "": Text { text: r.title; font-size: 11.5px; font-weight: 600; color: Theme.text; height: 22px; vertical-alignment: center; }
+        HorizontalLayout { spacing: 3px; alignment: start; for g in r.items: GalleryItem { g: g; picked(c) => { root.picked(c); } } }
+    }
+}
+
+
+// How cells will look, on white as they usually are
+export component CondSample inherits Rectangle {
+    in property <CePreview> look;
+    in property <string> text: "AaBbCcYyZz";
+    background: white;
+    border-width: 1px; border-color: Theme.border;
+    clip: true;
+    if root.look.kind == 0: Rectangle {
+        x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+        background: root.look.any ? root.look.fill : transparent;
+        border-width: 1px; border-color: root.look.edge;
+        t := Text {
+            text: root.look.any ? root.text : "No Format Set";
+            color: root.look.any ? (root.look.has-ink ? root.look.ink : black) : #808088;
+            font-weight: root.look.bold ? 700 : 400; font-italic: root.look.italic; font-size: 12.5px;
+        }
+        if root.look.underline: Rectangle { width: t.preferred-width; height: 1px; y: t.y + t.height - 1px; background: t.color; }
+        if root.look.strike: Rectangle { width: t.preferred-width; height: 1px; y: t.y + t.height / 2; background: t.color; }
+    }
+    if root.look.kind == 1: Rectangle { x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px; background: @linear-gradient(90deg, root.look.c1 0%, root.look.c2 50%, root.look.c3 100%); }
+    if root.look.kind == 2: Rectangle {
+        x: 3px; y: 3px; width: (parent.width - 6px) * 0.8; height: parent.height - 6px;
+        background: root.look.solid ? root.look.c1 : @linear-gradient(90deg, root.look.c1 0%, root.look.c1.mix(white, 0.12) 100%);
+    }
+    if root.look.kind == 3: IconStrip { x: 6px; y: (parent.height - 16px) / 2; width: parent.width - 8px; height: 16px; icons: root.look.icons; }
+}
+
+// A colour that opens the palette
+component Colour inherits Rectangle {
+    in property <color> value;
+    in property <string> key;
+    in property <bool> enabled: true;
+    width: 58px; height: 26px; border-radius: 3px;
+    border-width: 1px; border-color: ta.has-hover ? Theme.brand : Theme.border;
+    background: Theme.panel;
+    Rectangle { x: 5px; y: 5px; width: 32px; height: parent.height - 10px; background: root.value; border-width: 1px; border-color: #00000030; opacity: root.enabled ? 1 : 0.35; }
+    Text { x: parent.width - 16px; text: "▾"; font-family: "DejaVu Sans"; font-size: 10px; color: Theme.muted; vertical-alignment: center; }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { Api.open-palette(root.key, root.absolute-position.x, root.absolute-position.y + root.height); } }
+    accessible-role: button; accessible-label: "Colour";
+}
+
+component Label inherits Text { font-size: 12px; color: Theme.text; vertical-alignment: center; }
+component Problem inherits Text { color: #c42b1c; font-size: 11.5px; wrap: word-wrap; }
+
+export component CondQuickDialog inherits DialogFrame {
+    title: Dlg.cq-title;
+    panel-width: 580px; panel-height: lay.preferred-height + 42px;
+    close => { Api.command("dialog-cancel"); }
+    lay := VerticalLayout {
+        padding-left: 16px; padding-right: 16px; padding-top: 2px; spacing: 9px;
+        Label { text: Dlg.cq-text; font-weight: 600; }
+        HorizontalLayout {
+            spacing: 8px;
+            if Dlg.cq-mode == 0 || Dlg.cq-mode == 1 || Dlg.cq-mode == 4 || Dlg.cq-mode == 5: LineEdit { init => { self.focus(); self.select-all(); } min-width: Dlg.cq-mode == 1 ? 100px : 70px; horizontal-stretch: 1; text <=> Dlg.cq-v1; accepted => { Api.command("cq-ok"); } }
+            if Dlg.cq-mode == 1: Label { text: "and"; }
+            if Dlg.cq-mode == 1: LineEdit { min-width: 100px; horizontal-stretch: 1; text <=> Dlg.cq-v2; accepted => { Api.command("cq-ok"); } }
+            if Dlg.cq-mode == 5: Label { text: "%"; }
+            if Dlg.cq-mode == 2: ComboBox { horizontal-stretch: 1; model: Dlg.ce-periods; current-index <=> Dlg.cq-pick; }
+            if Dlg.cq-mode == 3: ComboBox { horizontal-stretch: 1; model: ["Duplicate", "Unique"]; current-index <=> Dlg.cq-pick; }
+            Label { text: Dlg.cq-mode == 3 ? "values with" : Dlg.cq-mode == 6 ? "for the selected range with" : "with"; }
+            ComboBox {
+                width: 238px;
+                model: ["Light Red Fill with Dark Red Text", "Yellow Fill with Dark Yellow Text", "Green Fill with Dark Green Text", "Light Red Fill", "Red Text", "Red Border", "Custom Format…"];
+                current-index <=> Dlg.cq-preset;
+                selected => { if self.current-index == 6 { Api.command("cq-format"); } else { Api.command("cq-preset"); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px; height: 30px;
+            Label { text: "Preview:"; }
+            CondSample { look: Dlg.ce-format; width: 190px; }
+            Problem { text: Dlg.cq-error; vertical-alignment: center; horizontal-stretch: 1; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Buttons { ok-cmd: "cq-ok"; }
+    }
+}
+
+component RuleKind inherits Rectangle {
+    in property <string> text;
+    in property <int> index;
+    height: 23px;
+    background: Dlg.ce-kind == root.index ? Theme.brand-light : ta.has-hover ? Theme.hover : transparent;
+    Label { x: 9px; text: "►  " + root.text; font-family: Theme.font; font-weight: Dlg.ce-kind == root.index ? 600 : 400; }
+    ta := TouchArea { clicked => { Dlg.ce-kind = root.index; Dlg.ce-pick-row = -1; Dlg.ce-error = ""; } }
+    accessible-role: list-item; accessible-label: root.text;
+}
+
+// Two of these make the ends of a colour scale or a bar: kind, value and colour in a column
+component Point inherits VerticalLayout {
+    in property <string> heading;
+    in property <[string]> kinds;
+    in-out property <int> kind;
+    in-out property <string> value;
+    // the kinds from this one on have a value
+    in property <int> first: 1;
+    spacing: 5px; horizontal-stretch: 1;
+    Label { text: root.heading; font-weight: 600; horizontal-alignment: center; }
+    ComboBox { model: root.kinds; current-index <=> root.kind; }
+    LineEdit { enabled: root.kind >= root.first; text <=> root.value; placeholder-text: root.kind >= root.first ? "" : "(automatic)"; }
+    @children
+}
+
+component Heading inherits Text { font-size: 12px; font-weight: 600; color: Theme.text; height: 22px; vertical-alignment: center; }
+
+component BarOptions inherits VerticalLayout {
+    spacing: 6px;
+    CheckBox { text: "Show Bar Only"; checked <=> Dlg.cb-only; }
+    HorizontalLayout {
+        spacing: 12px;
+        Point { heading: "Minimum"; kinds: ["Automatic", "Lowest Value", "Number", "Percent", "Formula", "Percentile"]; first: 2; kind <=> Dlg.cb-min-type; value <=> Dlg.cb-min-val; }
+        Point { heading: "Maximum"; kinds: ["Automatic", "Highest Value", "Number", "Percent", "Formula", "Percentile"]; first: 2; kind <=> Dlg.cb-max-type; value <=> Dlg.cb-max-val; }
+    }
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        Label { text: "Fill:"; width: 62px; }
+        ComboBox { width: 122px; model: ["Solid Fill", "Gradient Fill"]; current-index <=> Dlg.cb-fill; }
+        Colour { key: "cb-color"; value: Dlg.cb-color; }
+        Rectangle { width: 6px; }
+        Label { text: "Border:"; }
+        ComboBox { width: 122px; model: ["No Border", "Solid Border"]; current-index <=> Dlg.cb-border; }
+        Colour { key: "cb-border-color"; value: Dlg.cb-border-color; enabled: Dlg.cb-border == 1; }
+    }
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        Label { text: "Direction:"; width: 62px; }
+        ComboBox { width: 122px; model: ["Context", "Left-to-Right", "Right-to-Left"]; current-index <=> Dlg.cb-direction; }
+        Rectangle { width: 72px; }
+        Label { text: "Preview:"; }
+        CondSample { width: 180px; look: { kind: 2, c1: Dlg.cb-color, solid: Dlg.cb-fill == 0 }; }
+    }
+    Heading { text: "Negative values and axis"; }
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        Label { text: "Fill:"; width: 62px; }
+        ComboBox { width: 190px; model: ["A colour of its own", "Same as positive bars"]; current-index: Dlg.cb-neg-same ? 1 : 0; selected => { Dlg.cb-neg-same = self.current-index == 1; } }
+        Colour { key: "cb-neg-color"; value: Dlg.cb-neg-color; enabled: !Dlg.cb-neg-same; }
+        Rectangle { width: 6px; }
+        Label { text: "Axis:"; }
+        ComboBox { width: 150px; model: ["Automatic", "Cell Midpoint", "None"]; current-index <=> Dlg.cb-axis; }
+        Colour { key: "cb-axis-color"; value: Dlg.cb-axis-color; enabled: Dlg.cb-axis != 2; }
+    }
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        Label { text: "Border:"; width: 62px; }
+        ComboBox { width: 190px; enabled: Dlg.cb-border == 1; model: ["A colour of its own", "Same as positive bars"]; current-index: Dlg.cb-neg-border-same ? 1 : 0; selected => { Dlg.cb-neg-border-same = self.current-index == 1; } }
+        Colour { key: "cb-neg-border-color"; value: Dlg.cb-neg-border-color; enabled: Dlg.cb-border == 1 && !Dlg.cb-neg-border-same; }
+    }
+}
+
+component IconOptions inherits VerticalLayout {
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        Label { text: "Icon Style:"; }
+        ComboBox { width: 230px; model: Dlg.ce-sets; current-index <=> Dlg.ce-set; selected => { Api.command("ce-set"); } }
+        Button { text: "Reverse Icon Order"; clicked => { Api.command("ce-reverse"); } }
+        CheckBox { text: "Show Icon Only"; checked <=> Dlg.ce-icon-only; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Label { text: "Icon"; font-weight: 600; width: 58px; }
+        Label { text: "Show each icon when the value is"; font-weight: 600; }
+    }
+    for r[i] in Dlg.ce-icons: HorizontalLayout {
+        spacing: 8px; height: 30px; alignment: start;
+        Rectangle {
+            width: 58px; border-radius: 3px; border-width: 1px;
+            border-color: Dlg.ce-pick-row == i || ita.has-hover ? Theme.brand : Theme.border; background: white;
+            if !r.none: CfIcon { x: 9px; y: 7px; width: 16px; height: 16px; d: r.icon.d; c: r.icon.c; d2: r.icon.d2; c2: r.icon.c2; }
+            if r.none: Text { x: 7px; text: "None"; font-size: 11px; color: #606068; vertical-alignment: center; }
+            Text { x: parent.width - 16px; text: "▾"; font-family: "DejaVu Sans"; font-size: 10px; color: #606068; vertical-alignment: center; }
+            ita := TipArea { tip: "Choose the icon"; mouse-cursor: pointer; clicked => { Dlg.ce-pick-row = Dlg.ce-pick-row == i ? -1 : i; } }
+        }
+        if r.last: Label { text: "when below the one above"; color: Theme.muted; }
+        if !r.last: ComboBox { width: 72px; model: [">=", ">"]; current-index: r.op; selected => { r.op = self.current-index; } }
+        if !r.last: LineEdit { width: 150px; text: r.value; edited(t) => { r.value = t; } }
+        if !r.last: ComboBox { width: 122px; model: ["Number", "Percent", "Formula", "Percentile"]; current-index: r.kind; selected => { r.kind = self.current-index; } }
+    }
+    if Dlg.ce-pick-row >= 0: Rectangle {
+        height: 152px; border-width: 1px; border-color: Theme.brand; border-radius: 3px; background: white;
+        VerticalLayout {
+            padding: 1px;
+            Rectangle {
+                height: 26px; background: nta.has-hover ? #e8e6f6 : transparent;
+                Text { x: 8px; text: "No Cell Icon"; font-size: 12px; color: #242424; vertical-alignment: center; }
+                nta := TouchArea { clicked => { Api.command("ce-icon:none"); } }
+            }
+            ListView { for set in Dlg.ce-all-icons: Rectangle {
+                height: 26px;
+                HorizontalLayout {
+                    padding-left: 5px; spacing: 3px; alignment: start;
+                    for k in set: Rectangle {
+                        width: 26px; border-radius: 3px; background: kta.has-hover ? #e8e6f6 : transparent;
+                        CfIcon { width: 16px; height: 16px; d: k.d; c: k.c; d2: k.d2; c2: k.c2; }
+                        kta := TouchArea { mouse-cursor: pointer; clicked => { Api.command("ce-icon:" + k.set + ":" + k.k); } }
+                    }
+                }
+            } }
+        }
+    }
+}
+
+export component CondFormatDialog inherits DialogFrame {
+    title: Dlg.ce-new ? "New Formatting Rule" : "Edit Formatting Rule";
+    panel-width: 640px;
+    // (the same height for most kinds of rule, so that it stays put while choosing one)
+    panel-height: max(548px, lay.preferred-height + 42px);
+    close => { Api.command("dialog-cancel"); }
+    lay := VerticalLayout {
+        padding-left: 16px; padding-right: 16px; spacing: 6px;
+        Heading { text: "Select a Rule Type:"; }
+        Rectangle {
+            height: 6 * 23px + 4px; border-width: 1px; border-color: Theme.border; border-radius: 3px; background: Theme.cell-bg;
+            VerticalLayout {
+                padding: 2px;
+                RuleKind { index: 0; text: "Format all cells based on their values"; }
+                RuleKind { index: 1; text: "Format only cells that contain"; }
+                RuleKind { index: 2; text: "Format only top or bottom ranked values"; }
+                RuleKind { index: 3; text: "Format only values that are above or below average"; }
+                RuleKind { index: 4; text: "Format only unique or duplicate values"; }
+                RuleKind { index: 5; text: "Use a formula to determine which cells to format"; }
+            }
+        }
+        Heading { text: Dlg.ce-kind == 0 ? "Format all cells based on their values:" : Dlg.ce-kind == 1 ? "Format only cells with:" : Dlg.ce-kind == 2 ? "Format values that rank in the:" : Dlg.ce-kind == 3 ? "Format values that are:" : Dlg.ce-kind == 4 ? "Format all:" : "Format values where this formula is true:"; }
+        if Dlg.ce-kind == 0: HorizontalLayout {
+            spacing: 8px; alignment: start;
+            Label { text: "Format Style:"; }
+            ComboBox { width: 180px; model: ["2-Colour Scale", "3-Colour Scale", "Data Bar", "Icon Sets"]; current-index <=> Dlg.ce-style; selected => { Dlg.ce-pick-row = -1; } }
+        }
+        if Dlg.ce-kind == 0 && Dlg.ce-style <= 1: HorizontalLayout {
+            spacing: 12px;
+            Point { heading: "Minimum"; kinds: ["Lowest Value", "Number", "Percent", "Formula", "Percentile"]; kind <=> Dlg.ce-min-type; value <=> Dlg.ce-min-val; HorizontalLayout { alignment: center; Colour { key: "ce-c1"; value: Dlg.ce-c1; } } }
+            if Dlg.ce-style == 1: Point { heading: "Midpoint"; kinds: ["Number", "Percent", "Formula", "Percentile"]; first: 0; kind <=> Dlg.ce-mid-type; value <=> Dlg.ce-mid-val; HorizontalLayout { alignment: center; Colour { key: "ce-c2"; value: Dlg.ce-c2; } } }
+            Point { heading: "Maximum"; kinds: ["Highest Value", "Number", "Percent", "Formula", "Percentile"]; kind <=> Dlg.ce-max-type; value <=> Dlg.ce-max-val; HorizontalLayout { alignment: center; Colour { key: "ce-c3"; value: Dlg.ce-c3; } } }
+        }
+        if Dlg.ce-kind == 0 && Dlg.ce-style <= 1: Rectangle { height: 26px; CondSample { width: 100%; height: 100%; look: { kind: 1, c1: Dlg.ce-c1, c2: Dlg.ce-style == 1 ? Dlg.ce-c2 : Dlg.ce-c1.mix(Dlg.ce-c3, 0.5), c3: Dlg.ce-c3 }; } }
+        if Dlg.ce-kind == 0 && Dlg.ce-style == 2: BarOptions { }
+        if Dlg.ce-kind == 0 && Dlg.ce-style == 3: IconOptions { }
+        if Dlg.ce-kind == 1: HorizontalLayout {
+            spacing: 8px;
+            ComboBox { width: 142px; model: ["Cell Value", "Specific Text", "Dates Occurring", "Blanks", "No Blanks", "Errors", "No Errors"]; current-index <=> Dlg.ce-what; }
+            if Dlg.ce-what == 0: ComboBox { width: 180px; model: ["between", "not between", "equal to", "not equal to", "greater than", "less than", "greater than or equal to", "less than or equal to"]; current-index <=> Dlg.ce-op; }
+            if Dlg.ce-what == 1: ComboBox { width: 142px; model: ["containing", "not containing", "beginning with", "ending with"]; current-index <=> Dlg.ce-textop; }
+            if Dlg.ce-what == 2: ComboBox { width: 180px; model: Dlg.ce-periods; current-index <=> Dlg.ce-period; }
+            if Dlg.ce-what <= 1: LineEdit { min-width: 60px; horizontal-stretch: 1; text <=> Dlg.ce-v1; placeholder-text: "value or =formula"; accepted => { Api.command("ce-ok"); } }
+            if Dlg.ce-what == 0 && Dlg.ce-op <= 1: Label { text: "and"; }
+            if Dlg.ce-what == 0 && Dlg.ce-op <= 1: LineEdit { min-width: 60px; horizontal-stretch: 1; text <=> Dlg.ce-v2; accepted => { Api.command("ce-ok"); } }
+            if Dlg.ce-what > 1: Rectangle { }
+        }
+        if Dlg.ce-kind == 2: HorizontalLayout {
+            spacing: 8px; alignment: start;
+            ComboBox { width: 122px; model: ["Top", "Bottom"]; current-index <=> Dlg.ce-bottom; }
+            LineEdit { width: 80px; text <=> Dlg.ce-n; accepted => { Api.command("ce-ok"); } }
+            CheckBox { text: "% of the selected range"; checked <=> Dlg.ce-percent; }
+        }
+        if Dlg.ce-kind == 3: HorizontalLayout {
+            spacing: 8px; alignment: start;
+            ComboBox { width: 200px; model: ["above", "below", "equal or above", "equal or below", "1 std dev above", "1 std dev below", "2 std dev above", "2 std dev below", "3 std dev above", "3 std dev below"]; current-index <=> Dlg.ce-avg; }
+            Label { text: "the average for the selected range"; }
+        }
+        if Dlg.ce-kind == 4: HorizontalLayout {
+            spacing: 8px; alignment: start;
+            ComboBox { width: 142px; model: ["duplicate", "unique"]; current-index <=> Dlg.ce-unique; }
+            Label { text: "values in the selected range"; }
+        }
+        if Dlg.ce-kind == 5: LineEdit { text <=> Dlg.ce-formula; placeholder-text: "=$B2>100"; accepted => { Api.command("ce-ok"); } }
+        if Dlg.ce-kind == 5: Text { text: "Write it for the first cell of the range. References without $ move along with each cell."; font-size: 11.5px; color: Theme.muted; }
+        if Dlg.ce-kind != 0: HorizontalLayout {
+            spacing: 8px; height: 40px; padding-top: 6px;
+            Label { text: "Preview:"; }
+            CondSample { look: Dlg.ce-format; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Button { text: "Format…"; clicked => { Api.command("ce-format"); } } }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Problem { text: Dlg.ce-error; height: 16px; }
+        HorizontalLayout {
+            spacing: 8px;
+            Label { text: "Applies to:"; }
+            LineEdit { horizontal-stretch: 1; text <=> Dlg.ce-range; accepted => { Api.command("ce-ok"); } }
+            if Dlg.ce-kind != 0: CheckBox { text: "Stop If True"; checked <=> Dlg.ce-stop; }
+        }
+        Buttons { ok-cmd: "ce-ok"; }
+    }
+}
+
+export component CondManageDialog inherits DialogFrame {
+    title: "Conditional Formatting Rules Manager";
+    panel-width: 780px; panel-height: 440px;
+    close => { Api.command("dialog-cancel"); }
+    VerticalLayout {
+        padding-left: 16px; padding-right: 16px; padding-top: 2px; spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px; alignment: start;
+            Label { text: "Show formatting rules for:"; }
+            ComboBox { width: 230px; model: Dlg.cm-scopes; current-index <=> Dlg.cm-scope; selected => { Api.command("cm-scope"); } }
+        }
+        HorizontalLayout {
+            spacing: 6px; alignment: start;
+            Button { text: "New Rule…"; clicked => { Api.command("cm-new"); } }
+            Button { text: "Edit Rule…"; enabled: Dlg.cm-sel >= 0; clicked => { Api.command("cm-edit"); } }
+            Button { text: "Delete Rule"; enabled: Dlg.cm-sel >= 0; clicked => { Api.command("cm-delete"); } }
+            Button { text: "Duplicate Rule"; enabled: Dlg.cm-sel >= 0; clicked => { Api.command("cm-duplicate"); } }
+            Button { text: "▲"; enabled: Dlg.cm-sel > 0; clicked => { Api.command("cm-up"); } accessible-label: "Move up"; }
+            Button { text: "▼"; enabled: Dlg.cm-sel >= 0 && Dlg.cm-sel < Dlg.cm-rows.length - 1; clicked => { Api.command("cm-down"); } accessible-label: "Move down"; }
+        }
+        Rectangle {
+            vertical-stretch: 1; border-width: 1px; border-color: Theme.border; border-radius: 3px; background: Theme.cell-bg; clip: true;
+            VerticalLayout {
+                padding: 1px;
+                Rectangle {
+                    height: 26px; background: Theme.header-bg;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 16px; spacing: 10px;
+                        Label { text: "Rule (applied in order shown)"; font-weight: 600; horizontal-stretch: 1; }
+                        Label { text: "Format"; font-weight: 600; width: 130px; }
+                        Label { text: "Applies to"; font-weight: 600; width: 190px; }
+                        Label { text: "Stop If True"; font-weight: 600; width: 76px; }
+                    }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for r[i] in Dlg.cm-rows: Rectangle {
+                        height: 36px;
+                        background: Dlg.cm-sel == i ? Theme.brand-light : ta.has-hover ? Theme.hover : transparent;
+                        ta := TouchArea { clicked => { Dlg.cm-sel = i; } double-clicked => { Dlg.cm-sel = i; Api.command("cm-edit"); } }
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 16px; spacing: 10px; padding-top: 4px; padding-bottom: 4px;
+                            Label { text: r.text; horizontal-stretch: 1; overflow: elide; }
+                            CondSample { look: r.look; width: 130px; }
+                            LineEdit { width: 190px; text: r.range; edited(t) => { Dlg.cond-range(i, t); } }
+                            Rectangle { width: 76px; if r.can-stop: CheckBox { checked: r.stop; toggled => { Dlg.cond-stop(i, self.checked); } } }
+                        }
+                    }
+                }
+            }
+            if Dlg.cm-rows.length == 0: Text { text: "No rules here yet. New Rule… adds one."; color: Theme.muted; font-size: 12px; }
+        }
+        HorizontalLayout {
+            alignment: end; spacing: 8px; padding-top: 4px; padding-bottom: 12px;
+            Button { text: "Cancel"; clicked => { Api.command("dialog-cancel"); } }
+            Button { text: "Apply"; clicked => { Api.command("cm-apply"); } }
+            Button { text: "OK"; primary: true; clicked => { Api.command("cm-ok"); } }
+        }
+    }
+}

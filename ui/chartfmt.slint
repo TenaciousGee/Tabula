@@ -19,6 +19,8 @@ export global Fmt {
     in property <bool> s-line-auto;
     in-out property <string> s-width;
     in-out property <bool> s-markers;
+    in property <bool> is-scatter;
+    in-out property <bool> s-joined;
     in-out property <bool> s-labels;
     in-out property <bool> s-shown: true;
     in property <bool> is-line;
@@ -165,6 +167,7 @@ export component FormatPane inherits Rectangle {
                     Row { label: Fmt.is-line ? "Marker fill" : "Fill"; Swatch { key: "s-fill"; value: Fmt.s-fill; auto: Fmt.s-fill-auto; } }
                     Row { label: Fmt.is-line ? "Line colour" : "Border"; Swatch { key: "s-line"; value: Fmt.s-line; auto: Fmt.s-line-auto; } }
                     Row { label: Fmt.is-line ? "Line width (pt)" : "Border width (pt)"; Field { key: "s-width"; text <=> Fmt.s-width; placeholder-text: "Automatic"; } }
+                    if Fmt.is-scatter: CheckBox { text: "Join the points with a line"; checked <=> Fmt.s-joined; toggled => { Api.fmt-set("s-joined", self.checked ? "1" : "0"); } }
                     if Fmt.is-line: CheckBox { text: "Show markers"; checked <=> Fmt.s-markers; toggled => { Api.fmt-set("s-markers", self.checked ? "1" : "0"); } }
                     CheckBox { text: "Show this series in the chart"; checked <=> Fmt.s-shown; toggled => { Api.fmt-set("s-shown", self.checked ? "1" : "0"); } }
                     CheckBox { text: "Data labels for this series"; checked <=> Fmt.s-labels; toggled => { Api.fmt-set("s-labels", self.checked ? "1" : "0"); } }
@@ -241,7 +244,7 @@ export component FormatPane inherits Rectangle {
                         label: "Colours";
                         ComboBox {
                             horizontal-stretch: 1;
-                            model: ["Colourful", "Monochrome Blue", "Monochrome Green", "Monochrome Orange"];
+                            model: ["Colourful (2013 to 2022)", "Monochrome Blue", "Monochrome Green", "Monochrome Orange", "Colourful"];
                             current-index <=> Fmt.a-style;
                             selected => { Api.fmt-set("a-style", Fmt.a-style); }
                         }

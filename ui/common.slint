@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 // Shared theme, globals and small widgets.
 
 export struct CellVM {
@@ -8,44 +9,77 @@ export struct CellVM {
     color: color, bg: color, has-bg: bool,
     bold: bool, italic: bool, underline: int, strike: bool,
     size: length, family: string, wrap: bool,
-    bl: length, br: length, bt: length, bb: length,
-    blc: color, brc: color, btc: color, bbc: color,
-    bar: float, bar-color: color,
+    // a conditional formatting icon: a shape and what's on it
+    icon: string, icon-color: color, icon2: string, icon2-color: color,
+    // turned text: its box before turning, and the angle
+    rot: float, rx: length, ry: length, rw: length, rh: length,
+    // a data bar: its length and start as parts of the cell, and its line at nought (-1: none)
+    bar: float, bar-x: float, bar-color: color, bar-solid: bool, bar-left: bool, bar-border: color,
+    axis: float, axis-color: color,
     filter-btn: bool, filter-active: bool,
+    // a PivotTable group's button: 1 to collapse it, 2 to expand it
+    expand: int, expand-at: length,
     uw: length,
     row: int, col: int,
 }
 
 export struct HeaderVM { pos: length, size: length, label: string, selected: bool, index: int, filtered: bool }
+// A cell border: one line for the edge between two cells. style is the border type's number.
+export struct BorderVM { x: length, y: length, w: length, h: length, style: int, vertical: bool, color: color }
 export struct LineVM { pos: length, len: length, thick: bool }
-export struct TabVM { name: string, active: bool, color: color, has-color: bool, index: int, text-color: color }
+export struct TabVM { name: string, active: bool, color: color, has-color: bool, index: int, text-color: color, selected: bool }
+// An entry of the list under a formula being typed, and a function's argument in Insert Function
+export struct HintVM { name: string, what: string, function: bool, selected: bool, index: int }
+export struct ArgVM { name: string, what: string, optional: bool }
 export struct OutlineVM { x: length, y: length, w: length, h: length, kind: int, plus: bool, level: int, start: int, end: int }
 export struct PbpVM { kind: int, x: length, y: length, w: length, h: length, text: string, size: length }
-export struct MenuEntryVM { label: string, cmd: string, separator: bool, checked: bool, shortcut: string, icon: string, disabled: bool }
+export struct MenuEntryVM { label: string, cmd: string, separator: bool, checked: bool, shortcut: string, icon: string, disabled: bool, submenu: string }
+// a button at the top of the right-click menu, and a line of them
+export struct MenuToolVM { id: string, icon: string, glyph: string, tip: string, body: string, cmd: string, list: string }
+export struct ToolRowVM { tools: [MenuToolVM], spread: bool, stretch: bool }
 export struct CheckItemVM { label: string, key: string, checked: bool }
 export struct SortLevelVM { col: int, ascending: bool }
-export struct RuleVM { text: string, range: string }
+export struct NameVM { name: string, value: string, refers: string, scope: string, comment: string }
+// Conditional formatting: an icon, a gallery's choices, how a rule looks, and the windows' rows
+export struct IconVM { d: string, c: color, d2: string, c2: color, set: string, k: int }
+export struct CfgVM { cmd: string, tip: string, kind: int, c1: color, c2: color, c3: color, solid: bool, icons: [IconVM] }
+export struct CfgRowVM { title: string, items: [CfgVM] }
+export struct CePreview { any: bool, fill: color, ink: color, has-ink: bool, bold: bool, italic: bool, underline: bool, strike: bool, edge: color, kind: int, c1: color, c2: color, c3: color, solid: bool, icons: [IconVM] }
+export struct CmRowVM { text: string, range: string, stop: bool, can-stop: bool, look: CePreview }
+export struct IconRowVM { icon: IconVM, none: bool, op: int, value: string, kind: int, last: bool }
 export struct FileItemVM { name: string, is-dir: bool, size: string, modified: string }
 export struct TcColVM { header: string, selected: bool, cells: [string], chars: int }
 export struct ChartPathVM { d: string, fill: color, stroke: color, sw: length }
 export struct ChartTextVM { x: length, y: length, w: length, h: length, text: string, size: length, color: color, bold: bool, align: int, rot: float, wrap: bool }
 export struct PtVM { x: length, y: length }
 export struct ChartVM { index: int, x: length, y: length, w: length, h: length, selected: bool, paths: [ChartPathVM], texts: [ChartTextVM], sel-show: bool, sel-x: length, sel-y: length, sel-w: length, sel-h: length, sel-halo: string, sel-outline: string, sel-handles: [PtVM] }
+export struct SlicerVM { index: int, x: length, y: length, w: length, h: length, selected: bool, locked: bool, paths: [ChartPathVM], texts: [ChartTextVM] }
+// A table style in the gallery: a heading and four rows, each with its fill, text and line.
+export struct SwatchVM { title: string, name: string, label: string, selected: bool, fills: [color], texts: [color], lines: [color] }
+export struct PalVM { c: color, tip: string, used: bool }
+export struct CsVM { name: string, fill: color, ink: color, bold: bool, italic: bool, underline: bool, size: float, selected: bool, top: color, top-w: int, bottom: color, bottom-w: int, double: bool, boxed: bool }
+export struct CsRowVM { title: string, items: [CsVM] }
+export struct SwatchRowVM { title: string, items: [SwatchVM] }
 export struct PivotFieldVM { label: string, checked: bool, col: int }
 export struct NoteVM { x: length, y: length, w: length, h: length, ax: length, ay: length, author: string, text: string, editing: bool }
+// The tracker: something that feeds a step or uses it, and a step of the way
+export struct TrackVM { place: string, about: string, value: string, icon: int, error: bool, open: bool, index: int }
+export struct CrumbVM { place: string, about: string, here: bool, start: bool, error: bool, index: int }
 export struct RefBoxVM { x: length, y: length, w: length, h: length, color: color, handle: bool, tint: bool }
 export struct PagePrimVM { kind: int, x: length, y: length, w: length, h: length, fill: color, stroke: color, sw: length, text: string, size: length, bold: bool, italic: bool, family: string, d: string, rot: float, cw: length }
 export struct LinkRowVM { source: string, folder: string, status: string, count: int }
 export struct RectVM { show: bool, x: length, y: length, w: length, h: length }
 export struct PaneVM {
     show: bool, x: length, y: length, w: length, h: length, ox: length, oy: length, cw: length, ch: length,
-    sel: RectVM, act: RectVM, mq: RectVM, ghost: RectVM, handle: RectVM, extra: [RectVM], marks: [RectVM], refs: [RefBoxVM],
-    vlines: [LineVM], hlines: [LineVM],
+    bands: [RectVM], sel: RectVM, act: RectVM, mq: RectVM, ghost: RectVM, handle: RectVM, extra: [RectVM], marks: [RectVM], refs: [RefBoxVM],
+    vlines: [LineVM], hlines: [LineVM], borders: [BorderVM],
 }
 
 export global Theme {
     // Set from Rust (Settings: light / dark / follow the desktop, and the accent colour).
     in property <bool> dark;
+    // What everything but the cells is written in (Options > Font)
+    in property <string> font: "Inter";
     in property <color> brand: #5a4fcf;
     in property <color> brand-dark: #3b3399;
     in property <color> brand-light: #e9e7fb;
@@ -66,6 +100,8 @@ export global Theme {
     // surfaces: menus, dialogs, inputs, the ribbon body
     in property <color> panel: #ffffff;
     in property <color> panel-alt: #fafafc;
+    // the shaded strip with a dialog's name
+    in property <color> dialog-title: #e4e0f8;
     // the sheet itself
     in property <color> cell-bg: #ffffff;
     in property <color> freeze-line: #9b9ba3;
@@ -128,6 +164,20 @@ export global State {
     in property <bool> edit-styled-on;
     in property <int> edit-select-all-serial;
     // data validation: input message, list arrow and invalid-data circles
+    // the calculation tracker
+    in property <color> focus-tint;
+    in property <bool> focus-on;
+    in property <bool> track-open; in property <[CrumbVM]> track-crumbs; in property <int> track-at;
+    in property <string> track-place; in property <string> track-label; in property <string> track-value;
+    in property <string> track-formula; in property <bool> track-error; in property <string> track-about;
+    in property <[TrackVM]> track-feeds; in property <[TrackVM]> track-uses;
+    in property <string> track-feeds-head; in property <string> track-uses-head;
+    in property <bool> track-following;
+    in property <color> track-c-here; in property <color> track-c-feeds; in property <color> track-c-uses; in property <color> track-c-way;
+    // the explanation beside a cell with an error
+    in property <bool> err-show; in property <string> err-title; in property <string> err-meaning; in property <string> err-origin;
+    in property <[string]> err-causes; in property <[string]> err-tries;
+    in property <length> err-x; in property <length> err-y; in property <length> err-w; in property <length> err-h;
     in property <bool> dv-tip-show;
     in property <string> dv-tip-title;
     in property <string> dv-tip-msg;
@@ -147,6 +197,11 @@ export global State {
     in property <int> edit-caret: -1;
     in property <int> edit-caret-serial;
     in-out property <int> edit-cursor;
+    // help while a formula is typed: where the editor is, the prompt and the list
+    in-out property <length> hint-x; in-out property <length> hint-y; in-out property <length> hint-top;
+    in property <bool> hint-on;
+    in property <styled-text> hint-syntax; in property <styled-text> hint-about;
+    in property <[HintVM]> hint-list; in property <string> hint-more;
     in-out property <length> grid-abs-x;
     in-out property <length> grid-abs-y;
     in property <int> edit-focus-serial;
@@ -178,6 +233,9 @@ export global State {
     in property <bool> filter-on;
     in property <bool> show-formulas;
     in property <bool> show-gridlines: true;
+    // dash patterns of the border types, across and down, by number (drawn by Rust)
+    in property <[image]> dashes-h;
+    in property <[image]> dashes-v;
     in property <bool> painter-on;
     in property <color> last-fill: #ffff00;
     in property <color> last-font-color: #c00000;
@@ -186,14 +244,32 @@ export global State {
     in property <[string]> recent;
     in property <bool> backstage;
     // popup menu
+    // "5 rows", beside the pointer while dragging
+    in property <string> drag-tip;
     in-out property <bool> menu-open;
+    // a list opened from the context menu's formatting buttons, in front of it
+    in-out property <bool> sub-open;
+    in property <[MenuEntryVM]> sub-items;
+    in property <length> sub-x; in property <length> sub-y;
+    // the list or gallery beside a menu's entry; fly is the entry it belongs to
+    in-out property <string> fly;
+    in property <[MenuEntryVM]> fly-items;
+    in property <[CfgRowVM]> fly-gallery;
+    in property <length> fly-x; in property <length> fly-y;
+    // the menu's left edge, for a list with no room on the right
+    in property <length> fly-left;
     in property <[MenuEntryVM]> menu-items;
     in property <[MenuEntryVM]> qat;
+    // the lines of buttons at the top of the right-click menu
+    in property <[ToolRowVM]> menu-tools;
+    in property <length> menu-tools-width: 260px;
     in property <bool> pbp;
     // a file opening or saving in the background
     in property <bool> busy;
     in property <string> busy-text;
     in property <float> busy-progress;
+    // a long recalculation is running in the background (editing waits, Esc stops it)
+    in property <bool> calculating;
     in property <[PbpVM]> pbp-items;
     in property <length> menu-x; in property <length> menu-y;
     // colour palette
@@ -205,25 +281,58 @@ export global State {
     // charts (scrolling area / frozen area) and contextual ribbon tabs
     in property <[ChartVM]> charts-s;
     in property <[ChartVM]> charts-f;
+    in property <[SlicerVM]> slicers-s;
+    in property <[SlicerVM]> slicers-f;
+    // Slicer (or Timeline) tab: 0 neither, 1 a PivotTable's slicer, 2 a table's, 3 a timeline
+    in property <int> slicer-kind;
+    in property <string> slicer-caption;
+    in property <string> slicer-columns;
+    in property <string> slicer-item-height;
+    in property <string> slicer-width;
+    in property <string> slicer-height;
+    in property <bool> slicer-header;
+    in property <bool> slicer-label;
+    in property <bool> slicer-levels;
+    in property <bool> slicer-bar;
     in property <bool> chart-selected;
     in property <bool> calc-pending;
     in property <[NoteVM]> notes;
+    in-out property <string> link-tip;
+    in property <length> link-tip-x;
+    in property <length> link-tip-y;
     in-out property <string> note-text;
     in property <bool> manual-calc;
     in property <bool> show-all-notes;
     in property <bool> has-note;
+    in property <bool> sheet-protected;
+    in property <bool> book-protected;
+    in property <bool> has-password;
+    // the switch in the title bar, and the interval it has (or would have)
+    in property <bool> autosave-on;
+    in property <int> autosave-minutes;
     in property <bool> pl-gridlines;
     in property <bool> pl-headings;
     in property <string> chart-el-name;
     in property <bool> fmt-pane;
     in property <string> palette-auto-text: "No Fill";
     in property <bool> pivot-active;
+    // Table Design tab
+    in property <bool> table-active;
+    in property <string> table-name;
+    in property <bool> table-header;
+    in property <bool> table-totals;
+    in property <bool> table-rows;
+    in property <bool> table-cols;
+    in property <bool> table-first;
+    in property <bool> table-last;
+    in property <bool> table-filter;
     // PivotTable Fields pane
     in property <bool> pivot-pane;
     in property <string> pivot-name;
     in property <[PivotFieldVM]> pf-fields;
     in property <[string]> pf-filters;
     in property <[string]> pf-cols;
+    in property <bool> pivot-buttons;
     in property <[string]> pf-rows;
     in property <[string]> pf-values;
 }
@@ -234,6 +343,8 @@ export global Api {
     callback key-up(KeyEvent) -> bool;
     callback edit-key(KeyEvent) -> bool;
     callback edit-changed(string);
+    callback edit-moved();
+    callback hint-use(int);
     callback grid-pointer(string, length, length, bool, bool, bool);
     callback grid-scroll(length, length, bool, bool);
     callback header-pointer(string, bool, length, length, bool, bool);
@@ -249,6 +360,8 @@ export global Api {
     callback tab-rename(int, string);
     callback tab-menu(int, length, length);
     callback start-bar-edit();
+    // started by clicking into the formula bar: keep the caret where the click put it
+    callback start-bar-edit-here();
     callback name-box(string);
     callback set-font(string);
     callback set-size(string);
@@ -258,6 +371,8 @@ export global Api {
     callback filter-click(int, int, length, length);
     callback zoom(int);
     callback open-menu(string, length, length);
+    // the list beside an entry: which, the menu's left and right edges and the entry's top
+    callback open-fly(string, length, length, length);
     // right-click on the backdrop of an open menu (window coordinates)
     callback menu-right-click(length, length);
     // a click behind a dialog (Select Data picks a series on the chart this way)
@@ -270,6 +385,14 @@ export global Api {
     callback grid-hover(length, length);
     callback chart-move(int, length, length);
     callback chart-resize(int, length, length, length, length);
+    // a slicer or timeline: pressing it gives whether it was on a part that does something
+    // (rather than on its edge, by which it's moved); then ctrl and shift
+    callback slicer-press(int, length, length, bool, bool) -> bool;
+    callback slicer-drag(length, length);
+    callback slicer-release();
+    callback slicer-scroll(int, length, length, bool, bool);
+    callback slicer-move(int, length, length);
+    callback slicer-resize(int, length, length, length, length);
     callback pivot-check(int, bool);
     // source area (-1 field list), source index (or field column), destination area (-1 remove), y within the area
     callback pivot-drop(int, int, int, length);
@@ -277,11 +400,139 @@ export global Api {
 
 // ---------------------------------------------------------------------------
 
-export component Icon inherits Image {
+// An icon in three layers: colour fills, the outline in the colour of the text, and coloured
+// accents (arrows, crosses and the like). `plain` has it all in the one colour, for the title bar.
+// An icon in three layers: colour fills, the outline in the colour of the text, and coloured
+// accents (arrows, crosses and the like). `plain` has it all in the one colour, for the title bar.
+// An icon in three layers: colour fills, the outline in the colour of the text, and coloured
+// accents (arrows, crosses and the like). `plain` has it all in the one colour, for the title bar.
+export component Icon inherits Rectangle {
     in property <string> name;
+    in property <color> colorize: Theme.text;
+    in property <bool> plain;
     width: 18px; height: 18px;
-    colorize: Theme.text;
-    source:
+    if !root.plain: Image {
+        width: 100%; height: 100%;
+        source:
+            name == "fn-financial" ? @image-url("icons/fill/fn-financial.svg") :
+            name == "fn-logical" ? @image-url("icons/fill/fn-logical.svg") :
+            name == "fn-text" ? @image-url("icons/fill/fn-text.svg") :
+            name == "fn-date" ? @image-url("icons/fill/fn-date.svg") :
+            name == "fn-lookup" ? @image-url("icons/fill/fn-lookup.svg") :
+            name == "fn-math" ? @image-url("icons/fill/fn-math.svg") :
+            name == "fn-more" ? @image-url("icons/fill/fn-more.svg") :
+            name == "show-formulas" ? @image-url("icons/fill/show-formulas.svg") :
+            name == "zoom-100" ? @image-url("icons/fill/zoom-100.svg") :
+            name == "paste" ? @image-url("icons/fill/paste.svg") :
+            name == "grid-view" ? @image-url("icons/fill/grid-view.svg") :
+            name == "paste-values" ? @image-url("icons/fill/paste-values.svg") :
+            name == "paste-formats" ? @image-url("icons/fill/paste-formats.svg") :
+            name == "paste-values-formats" ? @image-url("icons/fill/paste-values-formats.svg") :
+            name == "paste-transpose" ? @image-url("icons/fill/paste-transpose.svg") :
+            name == "paste-widths" ? @image-url("icons/fill/paste-widths.svg") :
+            name == "paste-negative" ? @image-url("icons/fill/paste-negative.svg") :
+            name == "paste-special" ? @image-url("icons/fill/paste-special.svg") :
+            name == "convert-text" ? @image-url("icons/fill/convert-text.svg") :
+            name == "save-as" ? @image-url("icons/fill/save-as.svg") :
+            name == "page-break" ? @image-url("icons/fill/page-break.svg") :
+            name == "page-break-preview" ? @image-url("icons/fill/page-break-preview.svg") :
+            name == "cut" ? @image-url("icons/fill/cut.svg") :
+            name == "copy" ? @image-url("icons/fill/copy.svg") :
+            name == "painter" ? @image-url("icons/fill/painter.svg") :
+            name == "merge" ? @image-url("icons/fill/merge.svg") :
+            name == "borders" ? @image-url("icons/fill/borders.svg") :
+            name == "fill" ? @image-url("icons/fill/fill.svg") :
+            name == "cond" ? @image-url("icons/fill/cond.svg") :
+            name == "insert" ? @image-url("icons/fill/insert.svg") :
+            name == "delete" ? @image-url("icons/fill/delete.svg") :
+            name == "format" ? @image-url("icons/fill/format.svg") :
+            name == "filter" ? @image-url("icons/fill/filter.svg") :
+            name == "filter-clear" ? @image-url("icons/fill/filter-clear.svg") :
+            name == "reapply" ? @image-url("icons/fill/reapply.svg") :
+            name == "clear" ? @image-url("icons/fill/clear.svg") :
+            name == "find" ? @image-url("icons/fill/find.svg") :
+            name == "freeze" ? @image-url("icons/fill/freeze.svg") :
+            name == "show-detail" ? @image-url("icons/fill/show-detail.svg") :
+            name == "hide-detail" ? @image-url("icons/fill/hide-detail.svg") :
+            name == "dedupe" ? @image-url("icons/fill/dedupe.svg") :
+            name == "flash-fill" ? @image-url("icons/fill/flash-fill.svg") :
+            name == "track" ? @image-url("icons/fill/track.svg") :
+            name == "gear" ? @image-url("icons/fill/gear.svg") :
+            name == "import" ? @image-url("icons/fill/import.svg") :
+            name == "unused" ? @image-url("icons/fill/unused.svg") :
+            name == "focus-cell" ? @image-url("icons/fill/focus-cell.svg") :
+            name == "text-cols" ? @image-url("icons/fill/text-cols.svg") :
+            name == "save" ? @image-url("icons/fill/save.svg") :
+            name == "open" ? @image-url("icons/fill/open.svg") :
+            name == "new" ? @image-url("icons/fill/new.svg") :
+            name == "calc" ? @image-url("icons/fill/calc.svg") :
+            name == "gridlines" ? @image-url("icons/fill/gridlines.svg") :
+            name == "zoom-in" ? @image-url("icons/fill/zoom-in.svg") :
+            name == "zoom-out" ? @image-url("icons/fill/zoom-out.svg") :
+            name == "fill-down" ? @image-url("icons/fill/fill-down.svg") :
+            name == "sheet" ? @image-url("icons/fill/sheet.svg") :
+            name == "validation" ? @image-url("icons/fill/validation.svg") :
+            name == "circle-invalid" ? @image-url("icons/fill/circle-invalid.svg") :
+            name == "exit" ? @image-url("icons/fill/exit.svg") :
+            name == "manage" ? @image-url("icons/fill/manage.svg") :
+            name == "calc-options" ? @image-url("icons/fill/calc-options.svg") :
+            name == "comment-new" ? @image-url("icons/fill/comment-new.svg") :
+            name == "comment-edit" ? @image-url("icons/fill/comment-edit.svg") :
+            name == "comment-delete" ? @image-url("icons/fill/comment-delete.svg") :
+            name == "comment-show" ? @image-url("icons/fill/comment-show.svg") :
+            name == "comment-prev" ? @image-url("icons/fill/comment-prev.svg") :
+            name == "comment-next" ? @image-url("icons/fill/comment-next.svg") :
+            name == "lock" ? @image-url("icons/fill/lock.svg") :
+            name == "unlock" ? @image-url("icons/fill/unlock.svg") :
+            name == "lock-book" ? @image-url("icons/fill/lock-book.svg") :
+            name == "key" ? @image-url("icons/fill/key.svg") :
+            name == "print" ? @image-url("icons/fill/print.svg") :
+            name == "print-area" ? @image-url("icons/fill/print-area.svg") :
+            name == "page-setup" ? @image-url("icons/fill/page-setup.svg") :
+            name == "chart-filter" ? @image-url("icons/fill/chart-filter.svg") :
+            name == "range-pick" ? @image-url("icons/fill/range-pick.svg") :
+            name == "note" ? @image-url("icons/fill/note.svg") :
+            name == "preview" ? @image-url("icons/fill/preview.svg") :
+            name == "pivot" ? @image-url("icons/fill/pivot.svg") :
+            name == "slicer" ? @image-url("icons/fill/slicer.svg") :
+            name == "timeline" ? @image-url("icons/fill/timeline.svg") :
+            name == "table" ? @image-url("icons/fill/table.svg") :
+            name == "names" ? @image-url("icons/fill/names.svg") :
+            name == "cell-styles" ? @image-url("icons/fill/cell-styles.svg") :
+            name == "table-style" ? @image-url("icons/fill/table-style.svg") :
+            name == "chart-column" ? @image-url("icons/fill/chart-column.svg") :
+            name == "chart-bar" ? @image-url("icons/fill/chart-bar.svg") :
+            name == "chart-pie" ? @image-url("icons/fill/chart-pie.svg") :
+            name == "chart-area" ? @image-url("icons/fill/chart-area.svg") :
+            name == "chart-scatter" ? @image-url("icons/fill/chart-scatter.svg") :
+            name == "switch-rc" ? @image-url("icons/fill/switch-rc.svg") :
+            name == "select-data" ? @image-url("icons/fill/select-data.svg") :
+            name == "chart-type" ? @image-url("icons/fill/chart-type.svg") :
+            name == "colours" ? @image-url("icons/fill/colours.svg") :
+            name == "add-element" ? @image-url("icons/fill/add-element.svg") :
+            name == "field-list" ? @image-url("icons/fill/field-list.svg") :
+            name == "totals" ? @image-url("icons/fill/totals.svg") :
+            name == "subtotals" ? @image-url("icons/fill/subtotals.svg") :
+            name == "layout" ? @image-url("icons/fill/layout.svg") :
+            name == "details" ? @image-url("icons/fill/details.svg") :
+            @image-url("");
+    }
+    Image {
+        width: 100%; height: 100%;
+        colorize: root.colorize;
+        source:
+        name == "fn-financial" ? @image-url("icons/fn-financial.svg") :
+        name == "fn-logical" ? @image-url("icons/fn-logical.svg") :
+        name == "fn-text" ? @image-url("icons/fn-text.svg") :
+        name == "fn-date" ? @image-url("icons/fn-date.svg") :
+        name == "fn-lookup" ? @image-url("icons/fn-lookup.svg") :
+        name == "fn-math" ? @image-url("icons/fn-math.svg") :
+        name == "fn-more" ? @image-url("icons/fn-more.svg") :
+        name == "autosum" ? @image-url("icons/autosum.svg") :
+        name == "show-formulas" ? @image-url("icons/show-formulas.svg") :
+        name == "sort-az" ? @image-url("icons/sort-az.svg") :
+        name == "sort-za" ? @image-url("icons/sort-za.svg") :
+        name == "zoom-100" ? @image-url("icons/zoom-100.svg") :
         name == "paste" ? @image-url("icons/paste.svg") :
         name == "grid-view" ? @image-url("icons/grid-view.svg") :
         name == "paste-values" ? @image-url("icons/paste-values.svg") :
@@ -305,6 +556,10 @@ export component Icon inherits Image {
         name == "align-top" ? @image-url("icons/align-top.svg") :
         name == "align-middle" ? @image-url("icons/align-middle.svg") :
         name == "align-bottom" ? @image-url("icons/align-bottom.svg") :
+        name == "align-all" ? @image-url("icons/align-all.svg") :
+        name == "align-all-top" ? @image-url("icons/align-all-top.svg") :
+        name == "align-all-middle" ? @image-url("icons/align-all-middle.svg") :
+        name == "align-all-bottom" ? @image-url("icons/align-all-bottom.svg") :
         name == "wrap" ? @image-url("icons/wrap.svg") :
         name == "merge" ? @image-url("icons/merge.svg") :
         name == "indent-dec" ? @image-url("icons/indent-dec.svg") :
@@ -327,6 +582,13 @@ export component Icon inherits Image {
         name == "show-detail" ? @image-url("icons/show-detail.svg") :
         name == "hide-detail" ? @image-url("icons/hide-detail.svg") :
         name == "dedupe" ? @image-url("icons/dedupe.svg") :
+        name == "flash-fill" ? @image-url("icons/flash-fill.svg") :
+        name == "track" ? @image-url("icons/track.svg") :
+        name == "gear" ? @image-url("icons/gear.svg") :
+        name == "import" ? @image-url("icons/import.svg") :
+        name == "unused" ? @image-url("icons/unused.svg") :
+        name == "spelling" ? @image-url("icons/spelling.svg") :
+        name == "focus-cell" ? @image-url("icons/focus-cell.svg") :
         name == "text-cols" ? @image-url("icons/text-cols.svg") :
         name == "save" ? @image-url("icons/save.svg") :
         name == "open" ? @image-url("icons/open.svg") :
@@ -357,6 +619,10 @@ export component Icon inherits Image {
         name == "comment-show" ? @image-url("icons/comment-show.svg") :
         name == "comment-prev" ? @image-url("icons/comment-prev.svg") :
         name == "comment-next" ? @image-url("icons/comment-next.svg") :
+        name == "lock" ? @image-url("icons/lock.svg") :
+        name == "unlock" ? @image-url("icons/unlock.svg") :
+        name == "lock-book" ? @image-url("icons/lock-book.svg") :
+        name == "key" ? @image-url("icons/key.svg") :
         name == "links" ? @image-url("icons/links.svg") :
         name == "break-link" ? @image-url("icons/break-link.svg") :
         name == "print" ? @image-url("icons/print.svg") :
@@ -367,6 +633,12 @@ export component Icon inherits Image {
         name == "note" ? @image-url("icons/note.svg") :
         name == "preview" ? @image-url("icons/preview.svg") :
         name == "pivot" ? @image-url("icons/pivot.svg") :
+        name == "slicer" ? @image-url("icons/slicer.svg") :
+        name == "timeline" ? @image-url("icons/timeline.svg") :
+        name == "table" ? @image-url("icons/table.svg") :
+        name == "names" ? @image-url("icons/names.svg") :
+        name == "cell-styles" ? @image-url("icons/cell-styles.svg") :
+        name == "table-style" ? @image-url("icons/table-style.svg") :
         name == "chart-column" ? @image-url("icons/chart-column.svg") :
         name == "chart-bar" ? @image-url("icons/chart-bar.svg") :
         name == "chart-line" ? @image-url("icons/chart-line.svg") :
@@ -385,6 +657,85 @@ export component Icon inherits Image {
         name == "layout" ? @image-url("icons/layout.svg") :
         name == "details" ? @image-url("icons/details.svg") :
         @image-url("icons/sheet.svg");
+    }
+    Image {
+        width: 100%; height: 100%;
+        colorize: root.plain ? root.colorize : transparent;
+        source:
+            name == "fn-financial" ? @image-url("icons/accent/fn-financial.svg") :
+            name == "fn-logical" ? @image-url("icons/accent/fn-logical.svg") :
+            name == "fn-text" ? @image-url("icons/accent/fn-text.svg") :
+            name == "fn-date" ? @image-url("icons/accent/fn-date.svg") :
+            name == "fn-lookup" ? @image-url("icons/accent/fn-lookup.svg") :
+            name == "fn-math" ? @image-url("icons/accent/fn-math.svg") :
+            name == "fn-more" ? @image-url("icons/accent/fn-more.svg") :
+            name == "autosum" ? @image-url("icons/accent/autosum.svg") :
+            name == "show-formulas" ? @image-url("icons/accent/show-formulas.svg") :
+            name == "sort-az" ? @image-url("icons/accent/sort-az.svg") :
+            name == "sort-za" ? @image-url("icons/accent/sort-za.svg") :
+            name == "zoom-100" ? @image-url("icons/accent/zoom-100.svg") :
+            name == "paste-transpose" ? @image-url("icons/accent/paste-transpose.svg") :
+            name == "paste-widths" ? @image-url("icons/accent/paste-widths.svg") :
+            name == "paste-negative" ? @image-url("icons/accent/paste-negative.svg") :
+            name == "paste-special" ? @image-url("icons/accent/paste-special.svg") :
+            name == "convert-text" ? @image-url("icons/accent/convert-text.svg") :
+            name == "page-break" ? @image-url("icons/accent/page-break.svg") :
+            name == "page-break-preview" ? @image-url("icons/accent/page-break-preview.svg") :
+            name == "cut" ? @image-url("icons/accent/cut.svg") :
+            name == "align-top" ? @image-url("icons/accent/align-top.svg") :
+            name == "align-middle" ? @image-url("icons/accent/align-middle.svg") :
+            name == "align-bottom" ? @image-url("icons/accent/align-bottom.svg") :
+            name == "align-all" ? @image-url("icons/accent/align-all.svg") :
+            name == "align-all-top" ? @image-url("icons/accent/align-all-top.svg") :
+            name == "align-all-middle" ? @image-url("icons/accent/align-all-middle.svg") :
+            name == "align-all-bottom" ? @image-url("icons/accent/align-all-bottom.svg") :
+            name == "wrap" ? @image-url("icons/accent/wrap.svg") :
+            name == "merge" ? @image-url("icons/accent/merge.svg") :
+            name == "indent-dec" ? @image-url("icons/accent/indent-dec.svg") :
+            name == "indent-inc" ? @image-url("icons/accent/indent-inc.svg") :
+            name == "borders" ? @image-url("icons/accent/borders.svg") :
+            name == "insert" ? @image-url("icons/accent/insert.svg") :
+            name == "delete" ? @image-url("icons/accent/delete.svg") :
+            name == "sort" ? @image-url("icons/accent/sort.svg") :
+            name == "filter-clear" ? @image-url("icons/accent/filter-clear.svg") :
+            name == "reapply" ? @image-url("icons/accent/reapply.svg") :
+            name == "freeze" ? @image-url("icons/accent/freeze.svg") :
+            name == "group" ? @image-url("icons/accent/group.svg") :
+            name == "ungroup" ? @image-url("icons/accent/ungroup.svg") :
+            name == "show-detail" ? @image-url("icons/accent/show-detail.svg") :
+            name == "hide-detail" ? @image-url("icons/accent/hide-detail.svg") :
+            name == "dedupe" ? @image-url("icons/accent/dedupe.svg") :
+            name == "import" ? @image-url("icons/accent/import.svg") :
+            name == "unused" ? @image-url("icons/accent/unused.svg") :
+            name == "spelling" ? @image-url("icons/accent/spelling.svg") :
+            name == "text-cols" ? @image-url("icons/accent/text-cols.svg") :
+            name == "new" ? @image-url("icons/accent/new.svg") :
+            name == "zoom-in" ? @image-url("icons/accent/zoom-in.svg") :
+            name == "zoom-out" ? @image-url("icons/accent/zoom-out.svg") :
+            name == "fill-down" ? @image-url("icons/accent/fill-down.svg") :
+            name == "validation" ? @image-url("icons/accent/validation.svg") :
+            name == "circle-invalid" ? @image-url("icons/accent/circle-invalid.svg") :
+            name == "func" ? @image-url("icons/accent/func.svg") :
+            name == "exit" ? @image-url("icons/accent/exit.svg") :
+            name == "width" ? @image-url("icons/accent/width.svg") :
+            name == "comment-new" ? @image-url("icons/accent/comment-new.svg") :
+            name == "comment-delete" ? @image-url("icons/accent/comment-delete.svg") :
+            name == "links" ? @image-url("icons/accent/links.svg") :
+            name == "break-link" ? @image-url("icons/accent/break-link.svg") :
+            name == "print" ? @image-url("icons/accent/print.svg") :
+            name == "range-pick" ? @image-url("icons/accent/range-pick.svg") :
+            name == "pivot" ? @image-url("icons/accent/pivot.svg") :
+            name == "chart-line" ? @image-url("icons/accent/chart-line.svg") :
+            name == "refresh" ? @image-url("icons/accent/refresh.svg") :
+            name == "switch-rc" ? @image-url("icons/accent/switch-rc.svg") :
+            name == "chart-type" ? @image-url("icons/accent/chart-type.svg") :
+            name == "colours" ? @image-url("icons/accent/colours.svg") :
+            name == "add-element" ? @image-url("icons/accent/add-element.svg") :
+            name == "field-list" ? @image-url("icons/accent/field-list.svg") :
+            name == "subtotals" ? @image-url("icons/accent/subtotals.svg") :
+            name == "details" ? @image-url("icons/accent/details.svg") :
+            @image-url("");
+    }
 }
 
 // Large ribbon button (icon above label)
@@ -408,6 +759,14 @@ export global Tip {
     public function hide() { self.armed = false; self.shown = false; }
 }
 
+// An icon of a conditional formatting icon set.
+export component CfIcon inherits Rectangle {
+    in property <string> d; in property <color> c;
+    in property <string> d2; in property <color> c2;
+    if root.d != "": Path { width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16; commands: root.d; fill: root.c; }
+    if root.d2 != "": Path { width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16; commands: root.d2; fill: root.c2; }
+}
+
 export component BigButton inherits Rectangle {
     in property <string> icon;
     in property <string> glyph;
@@ -426,13 +785,14 @@ export component BigButton inherits Rectangle {
     background: !enabled ? transparent : ta.pressed ? Theme.pressed : (ta.has-hover || active) ? Theme.hover : transparent;
     border-width: active ? 1px : 0px;
     border-color: Theme.brand;
-    opacity: enabled ? 1 : 0.45;
+    // (not at the root, or the whole button would be generated anew wherever it's used)
     VerticalLayout {
+        opacity: root.enabled ? 1 : 0.45;
         padding-top: 6px; spacing: 2px; alignment: start;
         HorizontalLayout {
             alignment: center;
             if root.glyph == "": Icon { name: root.icon; width: 26px; height: 26px; }
-            if root.glyph != "": Text { text: root.glyph; font-family: "DejaVu Sans"; font-size: 20px; font-weight: 700; color: Theme.brand-dark; width: 26px; height: 26px; horizontal-alignment: center; vertical-alignment: center; }
+            if root.glyph != "": Text { text: root.glyph; font-family: "DejaVu Sans"; font-size: 20px; font-weight: 700; color: Theme.brand-dark; width: max(26px, self.preferred-width); height: 26px; horizontal-alignment: center; vertical-alignment: center; }
         }
         lbl := Text { text: root.label + (root.dropdown ? " ⌄" : ""); font-size: 11px; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
     }
@@ -449,6 +809,27 @@ export component BigButton inherits Rectangle {
         }
     }
     if root.split && ta.has-hover: Rectangle { y: 36px; height: 1px; background: Theme.border; }
+}
+
+// A border line in one of Excel's styles, filling its element: solid, double, or dashed.
+export component BorderLine inherits Rectangle {
+    in property <int> style;
+    in property <bool> vertical;
+    in property <color> line-color;
+    // thin, medium, thick
+    if style >= 1 && style <= 3: Rectangle { background: root.line-color; }
+    if style == 6: Rectangle { x: 0; y: 0; width: vertical ? 1px : parent.width; height: vertical ? parent.height : 1px; background: root.line-color; }
+    if style == 6: Rectangle { x: vertical ? 2px : 0; y: vertical ? 0 : 2px; width: vertical ? 1px : parent.width; height: vertical ? parent.height : 1px; background: root.line-color; }
+    if style > 3 && style != 6: Image {
+        width: 100%; height: 100%;
+        source: vertical ? State.dashes-v[style] : State.dashes-h[style];
+        colorize: root.line-color;
+        image-rendering: pixelated;
+        image-fit: preserve;
+        horizontal-tiling: vertical ? none : repeat;
+        vertical-tiling: vertical ? repeat : none;
+        horizontal-alignment: left; vertical-alignment: top;
+    }
 }
 
 // Combo-like dropdown field that opens a Rust-driven menu
@@ -477,6 +858,8 @@ export component SmallButton inherits Rectangle {
     in property <string> icon;
     in property <string> glyph;
     in property <string> label;
+    // the label is left out when the window is too narrow for it (the tooltip still names the button)
+    in property <bool> icon-only;
     in property <bool> active;
     in property <bool> dropdown;
     in property <bool> enabled: true;
@@ -492,13 +875,14 @@ export component SmallButton inherits Rectangle {
     callback clicked(length, length);
     callback drop-clicked(length, length);
     height: 24px;
-    min-width: 26px;
+    // never narrower than its contents, so neighbours can't overlap
+    min-width: max(26px, lay.min-width);
     border-radius: 3px;
     background: ta.pressed ? Theme.pressed : (ta.has-hover || active) ? Theme.hover : transparent;
     border-width: active ? 1px : 0px;
     border-color: Theme.brand;
-    opacity: enabled ? 1 : 0.45;
-    HorizontalLayout {
+    lay := HorizontalLayout {
+        opacity: root.enabled ? 1 : 0.45;
         padding-left: 4px; padding-right: 4px; spacing: 3px; alignment: start;
         VerticalLayout {
             alignment: center;
@@ -511,7 +895,7 @@ export component SmallButton inherits Rectangle {
             }
             if root.swatch != transparent: Rectangle { height: 3px; background: root.swatch; }
         }
-        if root.label != "": Text { text: root.label; font-size: 11.5px; vertical-alignment: center; color: Theme.text; }
+        if root.label != "" && !root.icon-only: Text { text: root.label; font-size: 11.5px; vertical-alignment: center; color: Theme.text; }
         if root.dropdown: Text { text: "▾"; font-family: "DejaVu Sans"; font-size: 10px; vertical-alignment: center; color: Theme.muted; }
     }
     ta := TouchArea {
@@ -532,19 +916,24 @@ export component RibbonGroup inherits Rectangle {
     in property <string> title;
     in property <bool> launcher;
     callback launch();
-    min-width: lay.min-width;
+    // never narrower than its buttons, however they're put in it, nor than its title
+    min-width: max(lay.min-width, name.preferred-width + (root.launcher ? 40px : 12px));
     lay := VerticalLayout {
-        padding-left: 4px; padding-right: 4px; padding-top: 3px; padding-bottom: 1px; spacing: 0px;
-        Rectangle { vertical-stretch: 1; @children }
-        HorizontalLayout {
-            height: 16px;
-            Text { text: root.title; font-size: 10.5px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
-            if root.launcher: Rectangle {
-                width: 14px;
-                Text { text: "↘"; font-size: 10px; color: Theme.muted; }
-                TouchArea { clicked => { root.launch(); } }
-            }
-        }
+        // in the middle, where the title is the wider of the two
+        x: (root.width - self.width) / 2; y: 0; width: self.min-width;
+        padding-left: 4px; padding-right: 4px; padding-top: 3px; spacing: 0px;
+        alignment: start;
+        @children
+    }
+    // the title is always the same distance from the bottom, whatever is above it
+    name := Text {
+        x: 0; y: root.height - 17px; width: 100%; height: 16px;
+        text: root.title; font-size: 10.5px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center;
+    }
+    if root.launcher: Rectangle {
+        x: root.width - 18px; y: root.height - 17px; width: 14px; height: 16px;
+        Text { text: "↘"; font-size: 10px; color: Theme.muted; }
+        TouchArea { clicked => { root.launch(); } }
     }
     Rectangle { x: parent.width - 1px; y: 6px; width: 1px; height: parent.height - 12px; background: Theme.border; }
 }
@@ -611,6 +1000,47 @@ export component XScrollBar inherits Rectangle {
     }
 }
 
+// (These two are apart from DialogFrame because a component with @children is generated anew
+// for each dialog, which adds up to a lot of code.)
+export component DialogTitle inherits Rectangle {
+    in property <string> title;
+    callback close();
+    callback dragged(length, length);
+    height: 38px;
+    background: Theme.dialog-title;
+    border-top-left-radius: 7px; border-top-right-radius: 7px;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+    // drag the title bar to move the dialog
+    TouchArea {
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.move;
+        moved => { if self.pressed { root.dragged(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
+    }
+    Text { x: 16px; width: parent.width - 58px; text: root.title; font-size: 14px; font-weight: 600; vertical-alignment: center; color: Theme.text; overflow: elide; }
+    Rectangle {
+        x: parent.width - 38px; width: 32px;
+        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: xta.has-hover ? Theme.hover.darker(0.06) : transparent; }
+        Icon { name: "close"; width: 14px; height: 14px; }
+        xta := TouchArea { clicked => { root.close(); } }
+    }
+}
+
+component DialogScroll inherits Rectangle {
+    in property <length> full; in property <length> at;
+    callback scrolled(length);
+    property <length> most: max(1px, root.full - root.height);
+    property <length> thumb: max(30px, root.height * root.height / root.full);
+    property <length> from;
+    ta := TouchArea {
+        pointer-event(e) => { if e.kind == PointerEventKind.down { root.from = root.at; } }
+        moved => { root.scrolled(max(0px, min(root.most, root.from + (self.mouse-y - self.pressed-y) / max(1px, root.height - root.thumb) * root.most))); }
+    }
+    Rectangle {
+        x: 2px; width: 6px; border-radius: 3px; height: root.thumb;
+        y: (root.height - root.thumb) * root.at / root.most;
+        background: ta.pressed || ta.has-hover ? Theme.brand : Theme.muted.with-alpha(0.5);
+    }
+}
+
 // Modal dialog frame
 export component DialogFrame inherits Rectangle {
     in property <string> title;
@@ -629,39 +1059,53 @@ export component DialogFrame inherits Rectangle {
     panel := Rectangle {
         // dragged, but always with the title bar on screen
         x: max(60px - root.panel-width, min(root.width - 60px, (parent.width - root.panel-width) / 2 + root.dx));
-        y: max(0px, min(root.height - 38px, max(20px, (parent.height - root.panel-height) / 2) + root.dy));
-        width: root.panel-width; height: root.panel-height;
+        y: max(0px, min(root.height - 38px, max(8px, (parent.height - self.height) / 2) + root.dy));
+        // never taller than the window: what doesn't fit scrolls
+        width: root.panel-width; height: min(root.panel-height + 8px, root.height - 16px);
         background: Theme.panel;
         border-radius: 8px;
         border-width: 1px; border-color: Theme.border;
         drop-shadow-blur: 18px; drop-shadow-color: #00000050; drop-shadow-offset-y: 4px;
         VerticalLayout {
             padding: 0;
-            Rectangle {
-                height: 38px;
-                // drag the title bar to move the dialog
-                TouchArea {
-                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.move;
-                    moved => {
-                        if self.pressed {
-                            root.dx += self.mouse-x - self.pressed-x;
-                            root.dy += self.mouse-y - self.pressed-y;
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    padding-left: 16px; padding-right: 6px;
-                    Text { text: root.title; font-size: 14px; font-weight: 600; vertical-alignment: center; color: Theme.text; horizontal-stretch: 1; }
-                    Rectangle {
-                        width: 32px;
-                        Icon { name: "close"; width: 14px; height: 14px; }
-                        TouchArea { clicked => { root.close(); } }
-                    }
-                }
+            DialogTitle {
+                title: root.title;
+                close => { root.close(); }
+                dragged(x, y) => { root.dx += x; root.dy += y; }
             }
             Rectangle {
                 vertical-stretch: 1;
-                @children
+                // Esc closes the dialog while typing in one of its boxes too
+                FocusScope {
+                    focus-on-click: false;
+                    focus-on-tab-navigation: false;
+                    // the arrows go through the list while the search box has the cursor
+                    capture-key-pressed(e) => {
+                        if State.dialog == "function" && (e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.PageUp || e.text == Key.PageDown) { Api.key(e); return accept; }
+                        return reject;
+                    }
+                    key-pressed(e) => {
+                        if e.text == Key.Escape { Api.key(e); return accept; }
+                        return reject;
+                    }
+                    fl := Flickable {
+                        width: 100%; height: 100%;
+                        interactive: false;
+                        content-width: self.width;
+                        content-height: max(self.height, root.panel-height - 30px);
+                        Rectangle {
+                            // (a little space under the title)
+                            y: 8px; width: panel.width; height: max(panel.height - 8px, root.panel-height) - 38px;
+                            @children
+                        }
+                    }
+                    // a dialog taller than the window scrolls
+                    if fl.content-height > fl.height + 1px: DialogScroll {
+                        x: parent.width - 12px; width: 10px; height: 100%;
+                        full: fl.content-height; at: -fl.content-y;
+                        scrolled(y) => { fl.content-y = -y; }
+                    }
+                }
             }
         }
     }
@@ -691,6 +1135,44 @@ export component TooltipLayer inherits Rectangle {
             padding: 7px; padding-left: 8px; padding-right: 8px; spacing: 4px;
             t1 := Text { text: Tip.title; font-size: 11.5px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
             if Tip.body != "": Text { text: Tip.body; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        }
+    }
+}
+
+// The lines of buttons at the top of a cell's context menu. The menu stays open behind their lists,
+// and closes once something has been done, from a list or a button.
+export component FormatRows inherits VerticalLayout {
+    in property <[ToolRowVM]> rows;
+    function act(c: string) { State.menu-open = false; Tip.hide(); Api.command(c); }
+    function list(l: string, x: length, y: length) {
+        if l == "palette-fill" { Api.open-palette("fill", x, y); } else if l == "palette-font" { Api.open-palette("font", x, y); } else { Api.open-menu(l, x, y); }
+    }
+    pure function on(id: string) -> bool {
+        id == "bold" ? State.is-bold : id == "italic" ? State.is-italic : id == "underline" ? State.is-underline : id == "strike" ? State.is-strike
+        : id == "wrap" ? State.is-wrap : id == "merge" ? State.is-merged : id == "format-painter" ? State.painter-on : id == "filter" ? State.filter-on
+        : id == "align-left" ? State.h-align == 1 : id == "align-center" ? State.h-align == 2 : id == "align-right" ? State.h-align == 3
+        : id == "valign-top" ? State.v-align == 0 : id == "valign-middle" ? State.v-align == 1 : id == "valign-bottom" ? State.v-align == 2 : false
+    }
+    padding-left: 6px; padding-right: 6px; padding-top: 4px; padding-bottom: 4px; spacing: 4px; alignment: start;
+    for row in root.rows: HorizontalLayout {
+        height: 24px;
+        spacing: row.stretch ? 4px : row.spread ? 1px : 3px;
+        alignment: row.stretch ? LayoutAlignment.stretch : row.spread ? LayoutAlignment.space-between : LayoutAlignment.start;
+        for t in row.tools: HorizontalLayout {
+            horizontal-stretch: t.id == "font" ? 1 : 0;
+            if t.id == "font": ComboLike { tip: t.tip; tip-body: t.body; min-width: 130px; horizontal-stretch: 1; value: State.font-name; clicked(x, y) => { root.list(t.list, x, y); } }
+            if t.id == "size": ComboLike { tip: t.tip; tip-body: t.body; width: 50px; value: State.font-size; clicked(x, y) => { root.list(t.list, x, y); } }
+            if t.id != "font" && t.id != "size": SmallButton {
+                tip: t.tip; tip-body: t.body; icon: t.icon; glyph: t.glyph;
+                glyph-bold: t.id == "bold" || t.id == "font-color" || t.id == "comma"; glyph-italic: t.id == "italic";
+                glyph-underline: t.id == "underline"; glyph-strike: t.id == "strike";
+                glyph-font: t.id == "font-grow" || t.id == "font-shrink" ? "DejaVu Sans" : "Liberation Serif";
+                glyph-size: t.id == "dec-inc" || t.id == "dec-dec" ? 8.5px : t.id == "comma" ? 10px : t.id == "number-style" || t.id == "accounting" || t.id == "percent" ? 13px : 14px;
+                swatch: t.id == "fill" ? State.last-fill : t.id == "font-color" ? State.last-font-color : transparent;
+                active: root.on(t.id); enabled: t.id != "filter-clear" || State.filter-on; dropdown: t.list != "";
+                clicked(x, y) => { if t.cmd == "" { root.list(t.list, x, y); } else { root.act(t.cmd); } }
+                drop-clicked(x, y) => { root.list(t.list, x, y); }
+            }
         }
     }
 }
